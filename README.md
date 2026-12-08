@@ -21,7 +21,7 @@ Online vengono inviati solo titolo, artista, album e durata del brano, sempre in
 ## Build e aggiornamenti
 
 - Ogni push su `main` compila l'APK (Actions → *Build APK*).
-- Un tag `vX.Y.Z` (o Actions → *Rilascia versione*) pubblica una release firmata:
+- Cambiare `version.txt` su `main` (o Actions → *Rilascia versione*) pubblica una release firmata:
   l'app la trova da sola in Impostazioni → *Cerca aggiornamenti*.
 - Firma: Secrets `KEYSTORE_BASE64` e `KEYSTORE_PASSWORD` (alias `ondamusica`).
 
