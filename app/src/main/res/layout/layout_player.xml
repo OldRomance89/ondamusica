@@ -411,8 +411,9 @@
             android:drawablePadding="8dp"
             android:drawableTint="@color/text_primary"
             android:gravity="center"
-            android:paddingStart="24dp"
-            android:paddingEnd="24dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:singleLine="true"
             android:text="@string/lyrics_button"
             android:textColor="@color/text_primary"
             android:textSize="14sp" />
@@ -427,8 +428,9 @@
             android:drawablePadding="8dp"
             android:drawableTint="@color/text_primary"
             android:gravity="center"
-            android:paddingStart="24dp"
-            android:paddingEnd="24dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:singleLine="true"
             android:text="@string/queue_button"
             android:textColor="@color/text_primary"
             android:textSize="14sp" />

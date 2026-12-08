@@ -753,7 +753,16 @@ class MainActivity : ComponentActivity() {
         p.playerInfo.setOnClickListener { currentTrack?.let(::showInfo) }
         p.playButton.setOnClickListener { togglePlay() }
         p.prevButton.setOnClickListener { controller?.seekToPrevious() }
-        p.nextButton.setOnClickListener { controller?.seekToNext() }
+        p.nextButton.setOnClickListener {
+            val c = controller ?: return@setOnClickListener
+            if (c.hasNextMediaItem() || c.mediaItemCount <= 1) {
+                c.seekToNext()
+            } else {
+                // Fine della coda: si riparte dal primo brano
+                val first = c.currentTimeline.getFirstWindowIndex(c.shuffleModeEnabled)
+                c.seekToDefaultPosition(if (first == C.INDEX_UNSET) 0 else first)
+            }
+        }
         p.shuffleButton.setOnClickListener {
             controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
         }
