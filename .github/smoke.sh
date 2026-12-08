@@ -47,13 +47,18 @@ PY
   [ -n "$XY" ] && adb shell input tap $XY
 }
 
+adb shell wm size
 adb shell am start -W -n $P/.MainActivity
 # aspetta che Android abbia indicizzato i brani
 for i in $(seq 1 20); do
   dump; grep -q 'text="Brano di prova 1"' /tmp/ui.xml && break; sleep 3
 done
 shot 1-avvio
-tap "Brano di prova 1"; sleep 6; shot 2-player
+for i in 1 2 3; do
+  tap "Brano di prova 1"; sleep 5; dump
+  grep -q 'resource-id="it.ondamusica.app:id/miniTitle"' /tmp/ui.xml && break
+done
+shot 2-player
 tap "Brano successivo"; sleep 4; shot 3-dopo-successivo
 tap "Brano successivo"; sleep 4; shot 4-dopo-successivo-2
 tap "Brano precedente"; sleep 4; shot 5-dopo-precedente
@@ -66,6 +71,7 @@ adb shell am start -W -n $P/.MainActivity; sleep 6; shot 6-riapertura
 SIZE=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1); W=${SIZE%x*}; H=${SIZE#*x}
 adb shell input swipe $((W/2)) $((H/2)) $((W/2)) $((H/2)) 900; sleep 3; shot 7-menu-brano
 adb shell input keyevent KEYCODE_BACK; sleep 2
+tap "Impostazioni"; sleep 3; shot 8-impostazioni
 
 adb logcat -d -b crash > smoke/crash.txt
 adb logcat -d > smoke/logcat.txt

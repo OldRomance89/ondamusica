@@ -68,7 +68,8 @@ object Enricher {
         val complete = hasCover() && info.infoSource.isNotEmpty()
         val recentlyTried = old != null && System.currentTimeMillis() - old.checkedAt in 0 until RETRY_MS
         if (!allowNetwork || (!force && (complete || recentlyTried))) {
-            if (changed) save(context, track.key, info)
+            // Solo dati locali: la copertina dentro il file si vede già, niente da ridisegnare
+            if (changed) Store.writeInfo(context, track.key, info)
             return info
         }
 
