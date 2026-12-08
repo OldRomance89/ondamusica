@@ -10,6 +10,7 @@
     <color name="accent">#FF9A62</color>
     <color name="accent_light">#FFB98F</color>
     <color name="on_accent">#1A1209</color>
+    <color name="danger">#FF7B7B</color>
     <color name="player_bg">#1B3440</color>
     <color name="launcher_bg">#1B3440</color>
 </resources>

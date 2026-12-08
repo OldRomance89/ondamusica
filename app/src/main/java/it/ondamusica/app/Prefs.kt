@@ -70,6 +70,15 @@ class Prefs(context: Context) {
         return now
     }
 
+    fun removeFavorite(key: String) {
+        val set = favorites().toMutableSet()
+        if (set.remove(key)) prefs.edit().putStringSet(KEY_FAVORITES, set).apply()
+    }
+
+    fun removeRecent(id: Long) {
+        prefs.edit().putString(KEY_RECENT, recent().filter { it != id }.joinToString(",")).apply()
+    }
+
     fun recent(): List<Long> = prefs.getString(KEY_RECENT, "").orEmpty()
         .split(',').mapNotNull { it.toLongOrNull() }
 

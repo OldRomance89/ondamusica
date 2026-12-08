@@ -17,7 +17,7 @@
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingStart="20dp"
-            android:paddingTop="14dp"
+            android:paddingTop="6dp"
             android:paddingEnd="12dp">
 
             <TextView
@@ -27,7 +27,7 @@
                 android:fontFamily="@font/space_grotesk_bold"
                 android:text="@string/library"
                 android:textColor="@color/text_primary"
-                android:textSize="30sp" />
+                android:textSize="26sp" />
 
             <ImageButton
                 android:id="@+id/settingsButton"
@@ -40,7 +40,7 @@
             android:layout_width="match_parent"
             android:layout_height="48dp"
             android:layout_marginStart="20dp"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="6dp"
             android:layout_marginEnd="20dp"
             android:background="@drawable/bg_search"
             android:gravity="center_vertical"
@@ -87,7 +87,8 @@
         <HorizontalScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="10dp"
+            android:layout_marginBottom="4dp"
             android:clipToPadding="false"
             android:paddingStart="20dp"
             android:paddingEnd="12dp"
@@ -104,74 +105,6 @@
                 <TextView android:id="@+id/chipFavorites" style="@style/Chip" android:text="@string/tab_favorites" />
             </LinearLayout>
         </HorizontalScrollView>
-
-        <LinearLayout
-            android:id="@+id/recentSection"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="20dp"
-                android:fontFamily="@font/space_grotesk_medium"
-                android:text="@string/recent"
-                android:textColor="@color/text_primary"
-                android:textSize="17sp" />
-
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/recentList"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:clipToPadding="false"
-                android:paddingStart="20dp"
-                android:paddingEnd="8dp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:gravity="center_vertical"
-            android:minHeight="36dp"
-            android:orientation="horizontal"
-            android:paddingStart="12dp"
-            android:paddingEnd="20dp">
-
-            <ImageButton
-                android:id="@+id/listBack"
-                style="@style/IconButton"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:padding="9dp"
-                android:contentDescription="@string/back_to_list"
-                android:src="@drawable/ic_back"
-                android:visibility="gone" />
-
-            <TextView
-                android:id="@+id/listTitle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:fontFamily="@font/space_grotesk_medium"
-                android:singleLine="true"
-                android:textColor="@color/text_primary"
-                android:textSize="17sp" />
-
-            <TextView
-                android:id="@+id/listCount"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
-        </LinearLayout>
 
         <FrameLayout
             android:layout_width="match_parent"

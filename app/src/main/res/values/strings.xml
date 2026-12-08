@@ -126,5 +126,16 @@
     <string name="update_failed">Aggiornamento non riuscito: %1$s</string>
     <string name="update_permission">Consenti a Onda Musica di installare app, poi premi di nuovo Aggiorna</string>
 
+    <string name="delete_button">Elimina dal telefono</string>
+    <string name="delete_title">Eliminare definitivamente?</string>
+    <string name="delete_text">«%1$s» di %2$s verrà cancellato dal telefono. Non si potrà recuperare.</string>
+    <string name="delete_confirm">Elimina</string>
+    <string name="delete_done">Brano eliminato</string>
+    <string name="delete_failed">Impossibile eliminare il brano</string>
+    <string name="delete_permission">Serve il permesso di modificare la memoria per eliminare i brani</string>
+    <string name="menu_info">Info brano</string>
+    <string name="menu_fav_add">Aggiungi ai preferiti</string>
+    <string name="menu_fav_remove">Togli dai preferiti</string>
+    <string name="menu_play_next">Riproduci dopo questo</string>
     <string name="error_play">Impossibile riprodurre questo brano</string>
 </resources>

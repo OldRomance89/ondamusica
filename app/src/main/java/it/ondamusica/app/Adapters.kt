@@ -2,6 +2,7 @@ package it.ondamusica.app
 
 import android.util.TypedValue
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
@@ -27,6 +28,7 @@ class RowAdapter(
     private val scope: CoroutineScope,
     private val onSong: (Row.Song) -> Unit,
     private val onGroup: (Row.Group) -> Unit,
+    private val onSongLong: (Track) -> Unit,
 ) : RecyclerView.Adapter<RowAdapter.VH>() {
 
     class VH(val b: ItemTrackBinding) : RecyclerView.ViewHolder(b.root)
@@ -73,13 +75,23 @@ class RowAdapter(
                 is Row.Group -> onGroup(r)
             }
         }
+        b.root.setOnLongClickListener {
+            val pos = holder.bindingAdapterPosition
+            val r = if (pos == RecyclerView.NO_POSITION) null else rows[pos]
+            if (r is Row.Song) {
+                onSongLong(r.track)
+                true
+            } else {
+                false
+            }
+        }
         return holder
     }
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val b = holder.b
         val ctx = b.root.context
-        val px = Ui.dp(ctx, 50)
+        val px = Ui.dp(ctx, 48)
         when (val r = rows[position]) {
             is Row.Song -> {
                 val t = r.track
@@ -102,6 +114,23 @@ class RowAdapter(
             }
         }
     }
+}
+
+/** Un'unica vista fissa in cima alla lista (recenti e titolo), che scorre insieme ai brani. */
+class HeaderAdapter(private val view: View) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+    override fun getItemCount(): Int = 1
+    override fun getItemViewType(position: Int): Int = 1
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.layoutParams = RecyclerView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        return object : RecyclerView.ViewHolder(view) {}
+    }
+
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) = Unit
 }
 
 class RecentAdapter(

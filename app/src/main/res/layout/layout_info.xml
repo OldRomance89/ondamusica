@@ -254,5 +254,13 @@
                 android:layout_weight="1"
                 android:text="@string/info_fix" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/infoDelete"
+            style="@style/ButtonOutline"
+            android:layout_width="match_parent"
+            android:layout_marginTop="10dp"
+            android:text="@string/delete_button"
+            android:textColor="@color/danger" />
     </LinearLayout>
 </ScrollView>

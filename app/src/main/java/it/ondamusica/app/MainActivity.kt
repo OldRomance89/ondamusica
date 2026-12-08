@@ -1,7 +1,9 @@
 package it.ondamusica.app
 
 import android.Manifest
+import android.app.Activity
 import android.app.AlertDialog
+import android.app.RecoverableSecurityException
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,6 +18,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
 import android.util.DisplayMetrics
@@ -28,6 +31,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
@@ -41,11 +45,13 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.palette.graphics.Palette
+import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.LinearSmoothScroller
 import androidx.recyclerview.widget.RecyclerView
 import com.google.common.util.concurrent.ListenableFuture
 import it.ondamusica.app.databinding.ActivityMainBinding
+import it.ondamusica.app.databinding.HeaderLibraryBinding
 import it.ondamusica.app.databinding.LayoutInfoBinding
 import it.ondamusica.app.databinding.LayoutPlayerBinding
 import it.ondamusica.app.databinding.LayoutSettingsBinding
@@ -67,6 +73,7 @@ class MainActivity : ComponentActivity() {
     private enum class Tab { TRACKS, ALBUMS, ARTISTS, FAVORITES }
 
     private lateinit var b: ActivityMainBinding
+    private lateinit var h: HeaderLibraryBinding
     private lateinit var p: LayoutPlayerBinding
     private lateinit var info: LayoutInfoBinding
     private lateinit var st: LayoutSettingsBinding
@@ -109,6 +116,26 @@ class MainActivity : ComponentActivity() {
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) loadLibrary() else showPermission()
+        }
+
+    /** Brano in attesa della conferma di eliminazione da parte di Android. */
+    private var pendingDelete: Track? = null
+
+    private val deleteLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            val t = pendingDelete
+            pendingDelete = null
+            if (t == null || result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+            // Android 11+: il sistema ha già cancellato il file. Android 10: ora si può cancellare.
+            if (Build.VERSION.SDK_INT >= 30) onDeleted(t) else deleteNow(t)
+        }
+
+    private val writePermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val t = pendingDelete
+            pendingDelete = null
+            if (t == null) return@registerForActivityResult
+            if (granted) deleteNow(t) else showToast(getString(R.string.delete_permission))
         }
 
     // Serve solo a mostrare i comandi nella notifica (Android 13+): la musica suona comunque.
@@ -231,15 +258,16 @@ class MainActivity : ComponentActivity() {
     // ================================================================== libreria
 
     private fun setupLibrary() {
-        rowAdapter = RowAdapter(lifecycleScope, ::onSongClicked, ::showGroup)
+        h = HeaderLibraryBinding.inflate(layoutInflater, b.list, false)
+        rowAdapter = RowAdapter(lifecycleScope, ::onSongClicked, ::showGroup, ::showSongMenu)
         b.list.layoutManager = LinearLayoutManager(this)
-        b.list.adapter = rowAdapter
+        b.list.adapter = ConcatAdapter(HeaderAdapter(h.root), rowAdapter)
         b.list.itemAnimator = null
 
         recentAdapter = RecentAdapter(lifecycleScope) { t -> playTracks(listOf(t), 0, getString(R.string.recent)) }
-        b.recentList.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
-        b.recentList.adapter = recentAdapter
-        b.recentList.itemAnimator = null
+        h.recentList.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
+        h.recentList.adapter = recentAdapter
+        h.recentList.itemAnimator = null
 
         chips = linkedMapOf(
             Tab.TRACKS to b.chipTracks,
@@ -267,7 +295,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         b.searchClear.setOnClickListener { b.searchInput.setText("") }
-        b.listBack.setOnClickListener { closeGroup() }
+        h.listBack.setOnClickListener { closeGroup() }
         b.settingsButton.setOnClickListener { showSettings() }
 
         miniBg.cornerRadius = Ui.dp(this, 16).toFloat()
@@ -405,9 +433,9 @@ class MainActivity : ComponentActivity() {
         }
         rowAdapter.submit(rows)
         rowAdapter.setCurrent(currentTrack?.id ?: -1L)
-        b.listTitle.text = title
-        b.listCount.text = count
-        b.listBack.isVisible = group != null
+        h.listTitle.text = title
+        h.listCount.text = count
+        h.listBack.isVisible = group != null
         refreshRecentVisibility()
 
         if (!MusicLibrary.hasPermission(this)) return
@@ -455,7 +483,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshRecentVisibility() {
-        b.recentSection.isVisible = tab == Tab.TRACKS && openGroup == null && query.isEmpty() &&
+        h.recentSection.isVisible = tab == Tab.TRACKS && openGroup == null && query.isEmpty() &&
             recentAdapter.itemCount > 0
     }
 
@@ -469,7 +497,7 @@ class MainActivity : ComponentActivity() {
 
     private fun showPermission() {
         b.list.isVisible = false
-        b.recentSection.isVisible = false
+        h.recentSection.isVisible = false
         b.emptyState.isVisible = true
         b.emptyTitle.isVisible = true
         b.emptyTitle.text = getString(R.string.permission_title)
@@ -614,9 +642,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleFavorite() {
-        val t = currentTrack ?: return
+        currentTrack?.let { toggleFavorite(it) }
+    }
+
+    private fun toggleFavorite(t: Track) {
         prefs.toggleFavorite(t.key)
-        updateFavIcon(t)
+        currentTrack?.let { if (it.key == t.key) updateFavIcon(it) }
         rowAdapter.favorites = prefs.favorites()
         if (tab == Tab.FAVORITES && openGroup == null) refreshList() else rowAdapter.refreshKey(t.key)
     }
@@ -953,6 +984,106 @@ class MainActivity : ComponentActivity() {
         p.lyricsHint.text = ""
     }
 
+    // ================================================================== menu ed eliminazione
+
+    /** Tenendo premuto un brano: info, preferiti, riproduci dopo, elimina. */
+    private fun showSongMenu(t: Track) {
+        val fav = prefs.isFavorite(t.key)
+        val labels = arrayOf(
+            getString(R.string.menu_info),
+            getString(if (fav) R.string.menu_fav_remove else R.string.menu_fav_add),
+            getString(R.string.menu_play_next),
+            getString(R.string.delete_button),
+        )
+        AlertDialog.Builder(this)
+            .setTitle(t.title)
+            .setItems(labels) { _, which ->
+                when (which) {
+                    0 -> showInfo(t)
+                    1 -> toggleFavorite(t)
+                    2 -> playNext(t)
+                    3 -> askDelete(t)
+                }
+            }
+            .show()
+    }
+
+    private fun playNext(t: Track) {
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) {
+            playTracks(listOf(t), 0, getString(R.string.queue_from_tracks))
+        } else {
+            c.addMediaItem(c.currentMediaItemIndex + 1, mediaItem(t))
+        }
+    }
+
+    /**
+     * Eliminazione definitiva del file.
+     * Android 11+: conferma nella finestra di sistema. Android 8-10: conferma nostra
+     * (e su Android 10, se serve, anche quella di sistema).
+     */
+    private fun askDelete(t: Track) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                val request = MediaStore.createDeleteRequest(contentResolver, listOf(t.uri))
+                pendingDelete = t
+                deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+            } catch (e: Exception) {
+                pendingDelete = null
+                showToast(getString(R.string.delete_failed))
+            }
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.delete_title)
+            .setMessage(getString(R.string.delete_text, t.title, t.artist))
+            .setPositiveButton(R.string.delete_confirm) { _, _ -> deleteNow(t) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun deleteNow(t: Track) {
+        if (Build.VERSION.SDK_INT <= 28 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDelete = t
+            writePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        try {
+            val rows = contentResolver.delete(t.uri, null, null)
+            if (rows > 0) onDeleted(t) else showToast(getString(R.string.delete_failed))
+        } catch (e: SecurityException) {
+            if (Build.VERSION.SDK_INT == 29 && e is RecoverableSecurityException) {
+                pendingDelete = t
+                deleteLauncher.launch(IntentSenderRequest.Builder(e.userAction.actionIntent.intentSender).build())
+            } else {
+                showToast(getString(R.string.delete_failed))
+            }
+        } catch (e: Exception) {
+            showToast(getString(R.string.delete_failed))
+        }
+    }
+
+    private fun onDeleted(t: Track) {
+        // Via dalla coda di riproduzione (se è il brano in ascolto, parte il successivo)
+        controller?.let { c ->
+            for (i in c.mediaItemCount - 1 downTo 0) {
+                if (c.getMediaItemAt(i).mediaId == t.id.toString()) c.removeMediaItem(i)
+            }
+        }
+        prefs.removeFavorite(t.key)
+        prefs.removeRecent(t.id)
+        if (infoTrack?.id == t.id) info.infoRoot.isVisible = false
+        tracks = tracks.filter { it.id != t.id }
+        openGroup = openGroup?.let { g -> g.copy(tracks = g.tracks.filter { it.id != t.id }) }
+        refreshList()
+        refreshRecent()
+        showToast(getString(R.string.delete_done))
+        loadLibrary(quiet = true)
+    }
+
     // ================================================================== info brano
 
     private fun setupInfo() {
@@ -961,6 +1092,7 @@ class MainActivity : ComponentActivity() {
         info.infoBack.setOnClickListener { info.infoRoot.isVisible = false }
         info.infoRefresh.setOnClickListener { infoTrack?.let { refreshOnline(it) } }
         info.infoFix.setOnClickListener { infoTrack?.let { showFixDialog(it) } }
+        info.infoDelete.setOnClickListener { infoTrack?.let { askDelete(it) } }
     }
 
     private fun showInfo(t: Track) {
