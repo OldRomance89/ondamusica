@@ -7,7 +7,7 @@ on:
   pull_request:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   emulator:
@@ -53,8 +53,16 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: bash .github/smoke.sh
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      # Schermate e registri su un branch a parte, per poterli guardare senza scaricare artifact
+      - name: Pubblica le schermate (branch smoke-results)
         if: always()
-        with:
-          name: smoke-results
-          path: smoke/
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          [ -d smoke ] || exit 0
+          cd smoke
+          rm -f logcat.txt
+          git init -q -b smoke-results
+          git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -q -m "Schermate per $GITHUB_SHA"
+          git push -q -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" smoke-results

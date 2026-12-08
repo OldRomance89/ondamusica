@@ -724,8 +724,11 @@ class MainActivity : ComponentActivity() {
         val dur = c.duration.takeIf { it > 0 } ?: t.durationMs
         if (p.playerRoot.isVisible && !seeking && dur > 0) {
             p.seek.progress = (pos * 1000 / dur).toInt().coerceIn(0, 1000)
-            p.timePos.text = Ui.time(pos)
-            p.timeDur.text = Ui.time(dur)
+            // Si ridisegna solo se il testo cambia (meno lavoro e meno batteria)
+            val posText = Ui.time(pos)
+            if (p.timePos.text.toString() != posText) p.timePos.text = posText
+            val durText = Ui.time(dur)
+            if (p.timeDur.text.toString() != durText) p.timeDur.text = durText
         }
         val ly = currentLyrics ?: return
         if (!ly.synced) return
