@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installa l'APK, aggiunge brani di prova, apre l'app e raccoglie eventuali crash.
+# Installa l'APK, aggiunge brani di prova, usa l'app e raccoglie eventuali crash.
 set -x
 mkdir -p smoke
 adb install -r -g app.apk
@@ -8,24 +8,56 @@ sleep 8
 adb logcat -c
 P=it.ondamusica.app
 
+dump() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1
+}
 shot() {
   adb exec-out screencap -p > "smoke/$1.png"
+  dump
   echo "----- SCHERMO $1 -----"
-  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
-  adb shell cat /sdcard/ui.xml | grep -o 'text="[^"]*"' | grep -v 'text=""' | head -40
+  python3 - <<'PY'
+import re
+x = open('/tmp/ui.xml', encoding='utf-8').read()
+for m in re.finditer(r'<node [^>]*>', x):
+    n = m.group(0)
+    t = re.search(r' text="([^"]*)"', n).group(1)
+    d = re.search(r'content-desc="([^"]*)"', n).group(1)
+    rid = re.search(r'resource-id="([^"]*)"', n).group(1).split('/')[-1]
+    if t or d:
+        print(f"{rid:18} | {t} | {d}")
+PY
+}
+# Tocca l'elemento con questo testo o descrizione
+tap() {
+  dump
+  XY=$(python3 - "$1" <<'PY'
+import re, sys
+want = sys.argv[1]
+x = open('/tmp/ui.xml', encoding='utf-8').read()
+for m in re.finditer(r'<node [^>]*>', x):
+    n = m.group(0)
+    if f'text="{want}"' in n or f'content-desc="{want}"' in n:
+        a, b, c, d = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n).groups())
+        print((a + c) // 2, (b + d) // 2)
+        break
+PY
+)
+  echo "TAP '$1' -> $XY"
+  [ -n "$XY" ] && adb shell input tap $XY
 }
 
 adb shell am start -W -n $P/.MainActivity
 sleep 12; shot 1-avvio
-# tocca il primo brano della lista (metà schermo)
-SIZE=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1); W=${SIZE%x*}; H=${SIZE#*x}
-adb shell input tap $((W/2)) $((H/2)); sleep 6; shot 2-player
-adb shell input keyevent KEYCODE_BACK; sleep 2; shot 3-indietro
+tap "Brano di prova 1"; sleep 6; shot 2-player
+tap "Brano successivo"; sleep 4; shot 3-dopo-successivo
+tap "Brano successivo"; sleep 4; shot 4-dopo-successivo-2
+tap "Brano precedente"; sleep 4; shot 5-dopo-precedente
+adb shell dumpsys media_session | grep -iE "state=|description|queue" | head -20
+tap "Chiudi player"; sleep 2
 adb shell input keyevent KEYCODE_HOME; sleep 3
-adb shell am start -W -n $P/.MainActivity; sleep 8; shot 4-riapertura
-adb shell am force-stop $P; sleep 2
-adb shell am start -W -n $P/.MainActivity; sleep 10; shot 5-dopo-chiusura
-adb shell input swipe $((W/2)) $((H*3/4)) $((W/2)) $((H/4)) 300; sleep 3; shot 6-scorri
+adb shell am start -W -n $P/.MainActivity; sleep 6; shot 6-riapertura
+SIZE=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1); W=${SIZE%x*}; H=${SIZE#*x}
 adb shell input swipe $((W/2)) $((H/2)) $((W/2)) $((H/2)) 900; sleep 3; shot 7-menu-brano
 adb shell input keyevent KEYCODE_BACK; sleep 2
 
@@ -34,5 +66,4 @@ adb logcat -d > smoke/logcat.txt
 echo "===== CRASH ====="
 cat smoke/crash.txt
 echo "===== FINE CRASH ====="
-grep -E "AndroidRuntime|FATAL|$P" smoke/logcat.txt | grep -iE "exception|error|fatal|at " | head -80
 exit 0

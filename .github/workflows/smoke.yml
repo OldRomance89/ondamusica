@@ -32,7 +32,7 @@ jobs:
       - name: Build (stessa configurazione della release, chiave di prova)
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleRelease
+          ./gradlew --no-daemon assembleRelease -PappVersion=99.0.0
           cp app/build/outputs/apk/release/app-release.apk app.apk
 
       - name: Brani di prova
