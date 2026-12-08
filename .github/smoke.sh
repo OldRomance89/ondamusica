@@ -8,7 +8,12 @@ sleep 8
 adb logcat -c
 P=it.ondamusica.app
 
-shot() { adb exec-out screencap -p > "smoke/$1.png"; }
+shot() {
+  adb exec-out screencap -p > "smoke/$1.png"
+  echo "----- SCHERMO $1 -----"
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  adb shell cat /sdcard/ui.xml | grep -o 'text="[^"]*"' | grep -v 'text=""' | head -40
+}
 
 adb shell am start -W -n $P/.MainActivity
 sleep 12; shot 1-avvio
@@ -21,6 +26,8 @@ adb shell am start -W -n $P/.MainActivity; sleep 8; shot 4-riapertura
 adb shell am force-stop $P; sleep 2
 adb shell am start -W -n $P/.MainActivity; sleep 10; shot 5-dopo-chiusura
 adb shell input swipe $((W/2)) $((H*3/4)) $((W/2)) $((H/4)) 300; sleep 3; shot 6-scorri
+adb shell input swipe $((W/2)) $((H/2)) $((W/2)) $((H/2)) 900; sleep 3; shot 7-menu-brano
+adb shell input keyevent KEYCODE_BACK; sleep 2
 
 adb logcat -d -b crash > smoke/crash.txt
 adb logcat -d > smoke/logcat.txt
