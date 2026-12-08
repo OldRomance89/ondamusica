@@ -258,9 +258,10 @@ class MainActivity : ComponentActivity() {
     // ================================================================== libreria
 
     private fun setupLibrary() {
+        // Il LayoutManager va impostato prima di creare l'intestazione dentro la lista
+        b.list.layoutManager = LinearLayoutManager(this)
         h = HeaderLibraryBinding.inflate(layoutInflater, b.list, false)
         rowAdapter = RowAdapter(lifecycleScope, ::onSongClicked, ::showGroup, ::showSongMenu)
-        b.list.layoutManager = LinearLayoutManager(this)
         b.list.adapter = ConcatAdapter(HeaderAdapter(h.root), rowAdapter)
         b.list.itemAnimator = null
 
