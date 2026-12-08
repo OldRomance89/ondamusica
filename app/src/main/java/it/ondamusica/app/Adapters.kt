@@ -1,0 +1,199 @@
+package it.ondamusica.app
+
+import android.util.TypedValue
+import android.view.LayoutInflater
+import android.view.ViewGroup
+import androidx.core.content.ContextCompat
+import androidx.core.view.isVisible
+import androidx.recyclerview.widget.RecyclerView
+import it.ondamusica.app.databinding.ItemLyricBinding
+import it.ondamusica.app.databinding.ItemRecentBinding
+import it.ondamusica.app.databinding.ItemTrackBinding
+import kotlinx.coroutines.CoroutineScope
+
+/** Riga della lista: un brano oppure un album/artista. */
+sealed class Row {
+    data class Song(val track: Track) : Row()
+    data class Group(
+        val id: String,
+        val title: String,
+        val subtitle: String,
+        val cover: Track,
+        val tracks: List<Track>,
+    ) : Row()
+}
+
+class RowAdapter(
+    private val scope: CoroutineScope,
+    private val onSong: (Row.Song) -> Unit,
+    private val onGroup: (Row.Group) -> Unit,
+) : RecyclerView.Adapter<RowAdapter.VH>() {
+
+    class VH(val b: ItemTrackBinding) : RecyclerView.ViewHolder(b.root)
+
+    var rows: List<Row> = emptyList()
+        private set
+    var favorites: Set<String> = emptySet()
+    private var currentId: Long = -1L
+
+    fun submit(list: List<Row>) {
+        rows = list
+        notifyDataSetChanged()
+    }
+
+    fun setCurrent(id: Long) {
+        if (id == currentId) return
+        val old = currentId
+        currentId = id
+        rows.forEachIndexed { i, r -> if (r is Row.Song && (r.track.id == old || r.track.id == id)) notifyItemChanged(i) }
+    }
+
+    /** Copertina, preferito o testo di un brano cambiati. */
+    fun refreshKey(key: String) {
+        rows.forEachIndexed { i, r ->
+            val match = when (r) {
+                is Row.Song -> r.track.key == key
+                is Row.Group -> r.cover.key == key
+            }
+            if (match) notifyItemChanged(i)
+        }
+    }
+
+    override fun getItemCount(): Int = rows.size
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        val b = ItemTrackBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        Ui.roundCorners(b.cover, Ui.dp(parent.context, 8).toFloat())
+        val holder = VH(b)
+        b.root.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos == RecyclerView.NO_POSITION) return@setOnClickListener
+            when (val r = rows[pos]) {
+                is Row.Song -> onSong(r)
+                is Row.Group -> onGroup(r)
+            }
+        }
+        return holder
+    }
+
+    override fun onBindViewHolder(holder: VH, position: Int) {
+        val b = holder.b
+        val ctx = b.root.context
+        val px = Ui.dp(ctx, 50)
+        when (val r = rows[position]) {
+            is Row.Song -> {
+                val t = r.track
+                b.title.text = t.title
+                b.title.setTextColor(
+                    ContextCompat.getColor(ctx, if (t.id == currentId) R.color.accent else R.color.text_primary)
+                )
+                b.subtitle.text = ctx.getString(R.string.track_subtitle, t.artist, Ui.time(t.durationMs))
+                b.fav.isVisible = t.key in favorites
+                b.badge.isVisible = Store.hasLyrics(ctx, t.key)
+                CoverLoader.bind(scope, b.cover, b.coverPh, t, px)
+            }
+            is Row.Group -> {
+                b.title.text = r.title
+                b.title.setTextColor(ContextCompat.getColor(ctx, R.color.text_primary))
+                b.subtitle.text = r.subtitle
+                b.fav.isVisible = false
+                b.badge.isVisible = false
+                CoverLoader.bind(scope, b.cover, b.coverPh, r.cover, px)
+            }
+        }
+    }
+}
+
+class RecentAdapter(
+    private val scope: CoroutineScope,
+    private val onClick: (Track) -> Unit,
+) : RecyclerView.Adapter<RecentAdapter.VH>() {
+
+    class VH(val b: ItemRecentBinding) : RecyclerView.ViewHolder(b.root)
+
+    var tracks: List<Track> = emptyList()
+        private set
+
+    fun submit(list: List<Track>) {
+        tracks = list
+        notifyDataSetChanged()
+    }
+
+    fun refreshKey(key: String) {
+        tracks.forEachIndexed { i, t -> if (t.key == key) notifyItemChanged(i) }
+    }
+
+    override fun getItemCount(): Int = tracks.size
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        val b = ItemRecentBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        Ui.roundCorners(b.cover, Ui.dp(parent.context, 12).toFloat())
+        val holder = VH(b)
+        b.root.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION) onClick(tracks[pos])
+        }
+        return holder
+    }
+
+    override fun onBindViewHolder(holder: VH, position: Int) {
+        val t = tracks[position]
+        holder.b.title.text = t.title
+        holder.b.subtitle.text = t.artist
+        CoverLoader.bind(scope, holder.b.cover, holder.b.coverPh, t, Ui.dp(holder.b.root.context, 112))
+    }
+}
+
+class LyricsAdapter(private val onTap: (LyricLine) -> Unit) : RecyclerView.Adapter<LyricsAdapter.VH>() {
+
+    class VH(val b: ItemLyricBinding) : RecyclerView.ViewHolder(b.root)
+
+    var lines: List<LyricLine> = emptyList()
+        private set
+    private var synced = false
+    var current = -1
+        private set
+
+    fun submit(list: List<LyricLine>, isSynced: Boolean) {
+        lines = list
+        synced = isSynced
+        current = -1
+        notifyDataSetChanged()
+    }
+
+    fun setCurrent(index: Int): Boolean {
+        if (index == current) return false
+        val old = current
+        current = index
+        if (old in lines.indices) notifyItemChanged(old)
+        if (index in lines.indices) notifyItemChanged(index)
+        return true
+    }
+
+    override fun getItemCount(): Int = lines.size
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        val b = ItemLyricBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        val holder = VH(b)
+        b.root.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (synced && pos != RecyclerView.NO_POSITION) onTap(lines[pos])
+        }
+        return holder
+    }
+
+    override fun onBindViewHolder(holder: VH, position: Int) {
+        val line = lines[position]
+        val tv = holder.b.line
+        tv.text = line.text.ifEmpty { "♪" }
+        val (alpha, size) = when {
+            !synced -> 0.92f to 19f
+            position == current -> 1f to 27f
+            position < current -> 0.5f to 22f
+            else -> 0.75f to 22f
+        }
+        tv.setTextColor(android.graphics.Color.argb((alpha * 255).toInt(), 255, 255, 255))
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
+        tv.isClickable = synced
+    }
+}

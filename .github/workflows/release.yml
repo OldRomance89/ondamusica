@@ -1,0 +1,140 @@
+name: Rilascia versione
+
+# Avvio: push di un tag vX.Y.Z, oppure Actions → "Rilascia versione" → Run workflow.
+# Compila l'APK, lo firma, verifica la firma e pubblica una release:
+# l'app installata la trova da sola e si aggiorna senza disinstallare.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Numero di versione (es. 1.0.1): deve essere più alto dell'ultima release"
+        required: true
+      notes:
+        description: "Novità da mostrare nell'avviso di aggiornamento (facoltativo)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$EVENT" = "push" ]; then VERSION="${REF_NAME#v}"; else VERSION="${INPUT_VERSION#v}"; fi
+          if [[ ! "$VERSION" =~ ^[0-9]{1,3}\.[0-9]{1,2}\.[0-9]{1,2}$ ]]; then
+            echo "::error::Versione non valida: usa il formato 1.0.1"; exit 1
+          fi
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::La versione $VERSION esiste già"; exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: check
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/wrapper-validation@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      - name: Chiave di firma
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          missing=""
+          [ -n "$KEYSTORE_BASE64" ] || missing="$missing KEYSTORE_BASE64"
+          [ -n "$KEYSTORE_PASSWORD" ] || missing="$missing KEYSTORE_PASSWORD"
+          if [ -n "$missing" ]; then echo "::error::Secret mancanti:$missing"; exit 1; fi
+          echo "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > release.jks
+          {
+            echo "storeFile=release.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=ondamusica"
+            echo "keyPassword=$KEYSTORE_PASSWORD"
+          } > keystore.properties
+
+      - name: Build APK
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease -PappVersion="$VERSION"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/OndaMusica-$VERSION.apk"
+
+      - name: Verifica firma APK
+        env:
+          # Impronta pubblica del certificato Onda Musica (non è un segreto)
+          EXPECTED_CERT: af20f88cfe504160c094aac44997abce3ab0a650b27f230521fd5db6982d470a
+        run: |
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"
+          OUT="$("${BT}apksigner" verify --verbose --print-certs "dist/OndaMusica-$VERSION.apk" 2>&1)" || { echo "$OUT"; exit 1; }
+          echo "$OUT" | grep -iE "verified using|certificate DN|certificate SHA-256" || echo "$OUT"
+          DIGEST="$(echo "$OUT" | grep -i "certificate SHA-256 digest" | head -1 | sed 's/.*: *//' | tr -d ' :' | tr 'A-F' 'a-f')"
+          if [ "$DIGEST" != "$EXPECTED_CERT" ]; then
+            echo "::error::Certificato dell'APK inatteso: '$DIGEST'"; exit 1
+          fi
+          echo "Certificato corretto"
+
+      - name: Pulizia chiave
+        if: always()
+        run: rm -f release.jks keystore.properties
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-android
+          path: dist/*
+          retention-days: 3
+
+  publish:
+    needs: [check, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Codici di controllo
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Pubblica la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          if [ -n "$NOTES" ]; then printf '%s\n' "$NOTES" > notes.md; else echo "Onda Musica $VERSION" > notes.md; fi
+          gh release create "v$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Onda Musica $VERSION" \
+            --notes-file notes.md

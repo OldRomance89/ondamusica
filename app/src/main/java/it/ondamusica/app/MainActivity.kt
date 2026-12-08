@@ -1,0 +1,1216 @@
+package it.ondamusica.app
+
+import android.Manifest
+import android.app.AlertDialog
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.text.InputType
+import android.util.DisplayMetrics
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.isVisible
+import androidx.core.widget.doAfterTextChanged
+import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.palette.graphics.Palette
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.LinearSmoothScroller
+import androidx.recyclerview.widget.RecyclerView
+import com.google.common.util.concurrent.ListenableFuture
+import it.ondamusica.app.databinding.ActivityMainBinding
+import it.ondamusica.app.databinding.LayoutInfoBinding
+import it.ondamusica.app.databinding.LayoutPlayerBinding
+import it.ondamusica.app.databinding.LayoutSettingsBinding
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.Collator
+import java.util.Locale
+
+/**
+ * Unica schermata dell'app: libreria, player (copertina o testo), info brano e impostazioni.
+ * Home e schermo spento: la musica continua. Indietro dalla libreria chiude l'app e ferma la musica.
+ */
+class MainActivity : ComponentActivity() {
+
+    private enum class Tab { TRACKS, ALBUMS, ARTISTS, FAVORITES }
+
+    private lateinit var b: ActivityMainBinding
+    private lateinit var p: LayoutPlayerBinding
+    private lateinit var info: LayoutInfoBinding
+    private lateinit var st: LayoutSettingsBinding
+    private lateinit var prefs: Prefs
+    private lateinit var rowAdapter: RowAdapter
+    private lateinit var recentAdapter: RecentAdapter
+    private lateinit var lyricsAdapter: LyricsAdapter
+    private lateinit var chips: Map<Tab, TextView>
+
+    private var tab = Tab.TRACKS
+    private var openGroup: Row.Group? = null
+    private var groupLabel = ""
+    private var query = ""
+    private var tracks: List<Track> = emptyList()
+    private var loading = false
+    private var permissionRequested = false
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private var currentTrack: Track? = null
+    private var currentLyrics: Lyrics? = null
+    private var lyricsJob: Job? = null
+    private var enrichJob: Job? = null
+    private var tickJob: Job? = null
+    private var reloadJob: Job? = null
+    private var playerColor = 0
+    private var lyricsMode = false
+    private var userScrollUntil = 0L
+    private var seeking = false
+    private var infoTrack: Track? = null
+    private var toast: Toast? = null
+
+    private val miniBg = GradientDrawable()
+    private val cardBg = GradientDrawable()
+
+    private val libraryObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = scheduleReload()
+    }
+
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) loadLibrary() else showPermission()
+        }
+
+    // Serve solo a mostrare i comandi nella notifica (Android 13+): la musica suona comunque.
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    private val playerListener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED)) {
+                onTrackChanged()
+            }
+            updateControls()
+        }
+
+        override fun onPlayerError(error: PlaybackException) = showToast(getString(R.string.error_play))
+    }
+
+    // ================================================================== ciclo di vita
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        b = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(b.root)
+        p = b.player
+        info = b.info
+        st = b.settingsPanel
+        prefs = Prefs(this)
+        playerColor = ContextCompat.getColor(this, R.color.player_bg)
+
+        setupLibrary()
+        setupPlayer()
+        setupInfo()
+        setupSettings()
+        setPlayerColor(playerColor)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = goBack()
+        })
+
+        lifecycleScope.launch {
+            Store.changes.collect { key -> onStoreChanged(key) }
+        }
+
+        contentResolver.registerContentObserver(MusicLibrary.collection(), true, libraryObserver)
+
+        if (MusicLibrary.hasPermission(this)) loadLibrary() else showPermission()
+
+        if (System.currentTimeMillis() - prefs.lastUpdateCheck > 24L * 3600 * 1000) checkUpdates(silent = true)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!loading && tracks.isEmpty() && MusicLibrary.hasPermission(this)) loadLibrary()
+
+        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
+        val future = MediaController.Builder(this, token).buildAsync()
+        controllerFuture = future
+        future.addListener({
+            if (controllerFuture !== future) return@addListener
+            val c: MediaController = (
+                try {
+                    future.get()
+                } catch (e: Exception) {
+                    null
+                }
+                ) ?: return@addListener
+            controller = c
+            c.addListener(playerListener)
+            onTrackChanged()
+            updateControls()
+        }, ContextCompat.getMainExecutor(this))
+
+        tickJob?.cancel()
+        tickJob = lifecycleScope.launch {
+            while (isActive) {
+                tick()
+                delay(if (p.playerRoot.isVisible && lyricsMode) 100L else 400L)
+            }
+        }
+    }
+
+    override fun onStop() {
+        tickJob?.cancel()
+        tickJob = null
+        // Impostazione "Continua con il tasto Home" spenta: la musica si mette in pausa
+        if (!prefs.continueOnHome && !isChangingConfigurations && !isFinishing) controller?.pause()
+        controller?.removeListener(playerListener)
+        controller = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        contentResolver.unregisterContentObserver(libraryObserver)
+        super.onDestroy()
+    }
+
+    /** Indietro: chiude i pannelli uno alla volta; dalla libreria chiude l'app. */
+    private fun goBack() {
+        when {
+            st.settingsRoot.isVisible -> st.settingsRoot.isVisible = false
+            info.infoRoot.isVisible -> info.infoRoot.isVisible = false
+            p.playerRoot.isVisible -> closePlayer()
+            openGroup != null -> closeGroup()
+            query.isNotEmpty() -> b.searchInput.setText("")
+            else -> {
+                if (prefs.stopOnClose) {
+                    controller?.run {
+                        pause()
+                        stop()
+                        clearMediaItems()
+                    }
+                }
+                finish()
+            }
+        }
+    }
+
+    // ================================================================== libreria
+
+    private fun setupLibrary() {
+        rowAdapter = RowAdapter(lifecycleScope, ::onSongClicked, ::showGroup)
+        b.list.layoutManager = LinearLayoutManager(this)
+        b.list.adapter = rowAdapter
+        b.list.itemAnimator = null
+
+        recentAdapter = RecentAdapter(lifecycleScope) { t -> playTracks(listOf(t), 0, getString(R.string.recent)) }
+        b.recentList.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
+        b.recentList.adapter = recentAdapter
+        b.recentList.itemAnimator = null
+
+        chips = linkedMapOf(
+            Tab.TRACKS to b.chipTracks,
+            Tab.ALBUMS to b.chipAlbums,
+            Tab.ARTISTS to b.chipArtists,
+            Tab.FAVORITES to b.chipFavorites,
+        )
+        chips.forEach { (t, view) -> view.setOnClickListener { selectTab(t) } }
+        chips.forEach { (t, view) -> view.isSelected = t == tab }
+
+        b.searchInput.doAfterTextChanged { text ->
+            val q = text?.toString().orEmpty()
+            if (q != query) {
+                query = q
+                b.searchClear.isVisible = q.isNotEmpty()
+                refreshList()
+            }
+        }
+        b.searchInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                hideKeyboard()
+                true
+            } else {
+                false
+            }
+        }
+        b.searchClear.setOnClickListener { b.searchInput.setText("") }
+        b.listBack.setOnClickListener { closeGroup() }
+        b.settingsButton.setOnClickListener { showSettings() }
+
+        miniBg.cornerRadius = Ui.dp(this, 16).toFloat()
+        b.miniPlayer.background = miniBg
+        Ui.roundCorners(b.miniCover, Ui.dp(this, 8).toFloat())
+        b.miniPlayer.setOnClickListener { openPlayer() }
+        b.miniPlay.setOnClickListener { togglePlay() }
+    }
+
+    private fun selectTab(t: Tab) {
+        openGroup = null
+        tab = t
+        chips.forEach { (k, v) -> v.isSelected = k == t }
+        refreshList()
+        b.list.scrollToPosition(0)
+    }
+
+    private fun loadLibrary(quiet: Boolean = false) {
+        if (loading) return
+        loading = true
+        if (!quiet && tracks.isEmpty()) showMessage(getString(R.string.loading))
+        lifecycleScope.launch {
+            val list = try {
+                MusicLibrary.load(this@MainActivity, getString(R.string.unknown_artist), getString(R.string.unknown_album))
+            } catch (e: Exception) {
+                emptyList()
+            }
+            loading = false
+            tracks = list
+            openGroup = openGroup?.let { g -> g.copy(tracks = g.tracks.mapNotNull { MusicLibrary.find(it.id) }) }
+            refreshList()
+            refreshRecent()
+            onTrackChanged()
+            startEnrichment()
+        }
+    }
+
+    private fun scheduleReload() {
+        if (!MusicLibrary.hasPermission(this)) return
+        reloadJob?.cancel()
+        reloadJob = lifecycleScope.launch {
+            delay(2_000)
+            loadLibrary(quiet = true)
+        }
+    }
+
+    /** In sottofondo, un brano alla volta: copertine, info e (per il brano in ascolto) testi. */
+    private fun startEnrichment() {
+        enrichJob?.cancel()
+        val snapshot = tracks
+        enrichJob = lifecycleScope.launch {
+            delay(1_500)
+            for (t in snapshot) {
+                if (!isActive) break
+                try {
+                    Enricher.ensure(this@MainActivity, t, prefs.downloadsAllowed())
+                } catch (e: Exception) {
+                    // si riprova al prossimo avvio
+                }
+            }
+        }
+    }
+
+    private fun countText(n: Int): String =
+        if (n == 1) getString(R.string.one_track) else getString(R.string.n_tracks, n)
+
+    private fun refreshList() {
+        val q = Keys.fold(query.trim())
+        fun matches(t: Track) = q.isEmpty() || t.searchText.contains(q)
+        val favorites = prefs.favorites()
+        rowAdapter.favorites = favorites
+        val collator = Collator.getInstance(Locale.ITALIAN).apply { strength = Collator.PRIMARY }
+        val group = openGroup
+
+        val rows: List<Row>
+        val title: String
+        val count: String
+        var empty = getString(R.string.empty_search)
+        when {
+            group != null -> {
+                rows = group.tracks.filter(::matches).map { Row.Song(it) }
+                title = group.title
+                count = countText(rows.size)
+            }
+            tab == Tab.TRACKS -> {
+                rows = tracks.filter(::matches).map { Row.Song(it) }
+                title = getString(if (q.isEmpty()) R.string.all_tracks else R.string.results)
+                count = countText(rows.size)
+                if (q.isEmpty()) empty = getString(R.string.empty_library)
+            }
+            tab == Tab.FAVORITES -> {
+                rows = tracks.filter { it.key in favorites && matches(it) }.map { Row.Song(it) }
+                title = getString(R.string.tab_favorites)
+                count = countText(rows.size)
+                if (q.isEmpty()) empty = getString(R.string.empty_favorites)
+            }
+            tab == Tab.ALBUMS -> {
+                rows = tracks.filter(::matches)
+                    .groupBy { it.albumId }
+                    .map { (id, list) ->
+                        val sorted = list.sortedWith(compareBy<Track> { it.trackNumber }.thenBy { it.title })
+                        val first = sorted.first()
+                        Row.Group(
+                            id = "album:$id",
+                            title = first.album,
+                            subtitle = getString(R.string.track_subtitle, first.artist, countText(list.size)),
+                            cover = first,
+                            tracks = sorted,
+                        )
+                    }
+                    .sortedWith { a, c -> collator.compare(a.title, c.title) }
+                title = getString(if (q.isEmpty()) R.string.tab_albums else R.string.results)
+                count = getString(R.string.n_albums, rows.size)
+            }
+            else -> {
+                rows = tracks.filter(::matches)
+                    .groupBy { Keys.simple(it.artist) }
+                    .map { (k, list) ->
+                        val sorted = list.sortedWith { a, c ->
+                            val byAlbum = collator.compare(a.album, c.album)
+                            if (byAlbum != 0) byAlbum else a.trackNumber.compareTo(c.trackNumber)
+                        }
+                        Row.Group(
+                            id = "artist:$k",
+                            title = sorted.first().artist,
+                            subtitle = countText(list.size),
+                            cover = sorted.first(),
+                            tracks = sorted,
+                        )
+                    }
+                    .sortedWith { a, c -> collator.compare(a.title, c.title) }
+                title = getString(if (q.isEmpty()) R.string.tab_artists else R.string.results)
+                count = getString(R.string.n_artists, rows.size)
+            }
+        }
+        rowAdapter.submit(rows)
+        rowAdapter.setCurrent(currentTrack?.id ?: -1L)
+        b.listTitle.text = title
+        b.listCount.text = count
+        b.listBack.isVisible = group != null
+        refreshRecentVisibility()
+
+        if (!MusicLibrary.hasPermission(this)) return
+        if (rows.isEmpty() && !loading) {
+            showMessage(empty)
+        } else {
+            b.emptyState.isVisible = false
+            b.list.isVisible = true
+        }
+    }
+
+    private fun onSongClicked(row: Row.Song) {
+        val list = rowAdapter.rows.filterIsInstance<Row.Song>().map { it.track }
+        val index = list.indexOfFirst { it.id == row.track.id }.coerceAtLeast(0)
+        val group = openGroup
+        val label = when {
+            group != null -> groupLabel
+            query.isNotEmpty() -> getString(R.string.queue_from_search)
+            tab == Tab.FAVORITES -> getString(R.string.queue_from_favorites)
+            else -> getString(R.string.queue_from_tracks)
+        }
+        playTracks(list, index, label)
+    }
+
+    private fun showGroup(group: Row.Group) {
+        openGroup = group
+        groupLabel = if (group.id.startsWith("album:")) {
+            getString(R.string.queue_from_album, group.title)
+        } else {
+            getString(R.string.queue_from_artist, group.title)
+        }
+        b.searchInput.setText("")
+        refreshList()
+        b.list.scrollToPosition(0)
+    }
+
+    private fun closeGroup() {
+        openGroup = null
+        refreshList()
+    }
+
+    private fun refreshRecent() {
+        recentAdapter.submit(prefs.recent().mapNotNull { MusicLibrary.find(it) })
+        refreshRecentVisibility()
+    }
+
+    private fun refreshRecentVisibility() {
+        b.recentSection.isVisible = tab == Tab.TRACKS && openGroup == null && query.isEmpty() &&
+            recentAdapter.itemCount > 0
+    }
+
+    private fun showMessage(text: String) {
+        b.list.isVisible = false
+        b.emptyState.isVisible = true
+        b.emptyTitle.isVisible = false
+        b.emptyButton.isVisible = false
+        b.emptyText.text = text
+    }
+
+    private fun showPermission() {
+        b.list.isVisible = false
+        b.recentSection.isVisible = false
+        b.emptyState.isVisible = true
+        b.emptyTitle.isVisible = true
+        b.emptyTitle.text = getString(R.string.permission_title)
+        b.emptyText.text = getString(R.string.permission_text)
+        b.emptyButton.isVisible = true
+        val permission = MusicLibrary.permission()
+        // Rifiutato per sempre: si può solo andare nelle impostazioni di Android
+        val blocked = permissionRequested && !shouldShowRequestPermissionRationale(permission)
+        b.emptyButton.text = getString(if (blocked) R.string.permission_settings else R.string.permission_button)
+        b.emptyButton.setOnClickListener {
+            if (blocked) {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                )
+            } else {
+                permissionRequested = true
+                permissionLauncher.launch(permission)
+            }
+        }
+    }
+
+    private fun onStoreChanged(key: String) {
+        CoverLoader.invalidate(key)
+        rowAdapter.refreshKey(key)
+        recentAdapter.refreshKey(key)
+        val t = currentTrack
+        if (t != null && t.key == key) bindNowPlaying(t)
+        val shown = infoTrack
+        if (shown != null && shown.key == key && info.infoRoot.isVisible) fillInfo(shown)
+    }
+
+    // ================================================================== riproduzione
+
+    private fun mediaItem(t: Track): MediaItem {
+        val cover = Store.coverFile(this, t.key)
+        val metadata = MediaMetadata.Builder()
+            .setTitle(t.title)
+            .setArtist(t.artist)
+            .setAlbumTitle(t.album)
+            .apply { if (cover.exists()) setArtworkUri(Uri.fromFile(cover)) }
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(t.id.toString())
+            .setUri(t.uri)
+            .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(t.uri).build())
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    private fun playTracks(list: List<Track>, index: Int, label: String) {
+        val c = controller ?: return
+        if (list.isEmpty()) return
+        askNotificationPermission()
+        p.playerContext.text = label
+        c.setMediaItems(list.map(::mediaItem), index.coerceIn(0, list.size - 1), 0L)
+        c.prepare()
+        c.play()
+        hideKeyboard()
+        openPlayerWhenReady = true
+    }
+
+    /** Il player si apre appena il nuovo brano è caricato. */
+    private var openPlayerWhenReady = false
+
+    private fun askNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33 || prefs.notificationAsked) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        prefs.notificationAsked = true
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun togglePlay() {
+        val c = controller ?: return
+        when {
+            c.playbackState == Player.STATE_IDLE && c.mediaItemCount > 0 -> {
+                c.prepare()
+                c.play()
+            }
+            c.playbackState == Player.STATE_ENDED -> {
+                c.seekToDefaultPosition(0)
+                c.play()
+            }
+            c.playWhenReady -> c.pause()
+            else -> c.play()
+        }
+    }
+
+    private fun onTrackChanged() {
+        val c = controller
+        val id = c?.currentMediaItem?.mediaId?.toLongOrNull()
+        val t = id?.let { MusicLibrary.find(it) }
+        rowAdapter.setCurrent(t?.id ?: -1L)
+        b.miniPlayer.isVisible = t != null
+        if (t == null) {
+            currentTrack = null
+            if (p.playerRoot.isVisible) closePlayer()
+            return
+        }
+        if (openPlayerWhenReady) {
+            openPlayerWhenReady = false
+            openPlayer()
+        }
+        if (t.id == currentTrack?.id) return
+        currentTrack = t
+        prefs.addRecent(t.id)
+        refreshRecent()
+        bindNowPlaying(t)
+        loadLyrics(t)
+        lifecycleScope.launch {
+            try {
+                Enricher.ensure(this@MainActivity, t, prefs.downloadsAllowed())
+            } catch (e: Exception) {
+                // riprova al prossimo ascolto
+            }
+        }
+    }
+
+    private fun bindNowPlaying(t: Track) {
+        b.miniTitle.text = t.title
+        b.miniArtist.text = t.artist
+        CoverLoader.bind(lifecycleScope, b.miniCover, b.miniCoverPh, t, Ui.dp(this, 48))
+
+        p.playerTitle.text = t.title
+        p.playerTitle.isSelected = true // titoli lunghi che scorrono
+        p.playerArtist.text = t.artist
+        p.lyricsSongTitle.text = t.title
+        p.lyricsSongArtist.text = t.artist
+        updateFavIcon(t)
+        val px = Ui.dp(this, 360).coerceAtMost(1000)
+        CoverLoader.bind(lifecycleScope, p.playerCover, p.playerCoverPh, t, px) { bitmap ->
+            if (currentTrack?.id == t.id) applyPalette(bitmap, t)
+        }
+    }
+
+    private fun updateFavIcon(t: Track) {
+        val fav = prefs.isFavorite(t.key)
+        p.playerFav.setImageResource(if (fav) R.drawable.ic_heart else R.drawable.ic_heart_border)
+    }
+
+    private fun toggleFavorite() {
+        val t = currentTrack ?: return
+        prefs.toggleFavorite(t.key)
+        updateFavIcon(t)
+        rowAdapter.favorites = prefs.favorites()
+        if (tab == Tab.FAVORITES && openGroup == null) refreshList() else rowAdapter.refreshKey(t.key)
+    }
+
+    private fun updateControls() {
+        val c = controller
+        val playing = c != null && c.playWhenReady &&
+            c.playbackState != Player.STATE_ENDED && c.playbackState != Player.STATE_IDLE
+        val icon = if (playing) R.drawable.ic_pause else R.drawable.ic_play
+        val label = getString(if (playing) R.string.pause else R.string.play)
+        p.playButton.setImageResource(icon)
+        p.playButton.contentDescription = label
+        b.miniPlay.setImageResource(icon)
+        b.miniPlay.contentDescription = label
+        if (c == null) return
+
+        val on = ContextCompat.getColor(this, R.color.accent)
+        val off = Color.argb(200, 255, 255, 255)
+        p.shuffleButton.setColorFilter(if (c.shuffleModeEnabled) on else off)
+        when (c.repeatMode) {
+            Player.REPEAT_MODE_ONE -> {
+                p.repeatButton.setImageResource(R.drawable.ic_repeat_one)
+                p.repeatButton.setColorFilter(on)
+            }
+            Player.REPEAT_MODE_ALL -> {
+                p.repeatButton.setImageResource(R.drawable.ic_repeat)
+                p.repeatButton.setColorFilter(on)
+            }
+            else -> {
+                p.repeatButton.setImageResource(R.drawable.ic_repeat)
+                p.repeatButton.setColorFilter(off)
+            }
+        }
+        b.miniPlayer.isVisible = currentTrack != null && c.mediaItemCount > 0
+    }
+
+    /** Avanzamento, tempi e riga del testo. */
+    private fun tick() {
+        val c = controller ?: return
+        val t = currentTrack ?: return
+        val pos = c.currentPosition.coerceAtLeast(0L)
+        val dur = c.duration.takeIf { it > 0 } ?: t.durationMs
+        if (p.playerRoot.isVisible && !seeking && dur > 0) {
+            p.seek.progress = (pos * 1000 / dur).toInt().coerceIn(0, 1000)
+            p.timePos.text = Ui.time(pos)
+            p.timeDur.text = Ui.time(dur)
+        }
+        val ly = currentLyrics ?: return
+        if (!ly.synced) return
+        val idx = ly.indexAt(pos + 150)
+        if (lyricsAdapter.setCurrent(idx)) {
+            p.lyricsCardLine.text = if (idx >= 0) ly.lines[idx].text.ifEmpty { "♪" } else ly.lines.firstOrNull()?.text.orEmpty()
+            if (lyricsMode && p.playerRoot.isVisible && SystemClock.uptimeMillis() > userScrollUntil) {
+                scrollLyricsTo(idx, smooth = true)
+            }
+        }
+    }
+
+    // ================================================================== player
+
+    private fun setupPlayer() {
+        Ui.roundCorners(p.playerCover, Ui.dp(this, 20).toFloat())
+        Ui.roundCorners(p.playerCoverPh, Ui.dp(this, 20).toFloat())
+        cardBg.cornerRadius = Ui.dp(this, 16).toFloat()
+        p.lyricsCard.background = cardBg
+
+        p.playerClose.setOnClickListener { closePlayer() }
+        p.playerInfo.setOnClickListener { currentTrack?.let(::showInfo) }
+        p.playButton.setOnClickListener { togglePlay() }
+        p.prevButton.setOnClickListener { controller?.seekToPrevious() }
+        p.nextButton.setOnClickListener { controller?.seekToNext() }
+        p.shuffleButton.setOnClickListener {
+            controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
+        }
+        p.repeatButton.setOnClickListener {
+            controller?.let {
+                it.repeatMode = when (it.repeatMode) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    else -> Player.REPEAT_MODE_OFF
+                }
+            }
+        }
+        p.playerFav.setOnClickListener { toggleFavorite() }
+        p.lyricsCard.setOnClickListener { setLyricsMode(true) }
+        p.toggleLyrics.setOnClickListener { setLyricsMode(!lyricsMode) }
+        p.queueButton.setOnClickListener { showQueue() }
+        p.lyricsRetry.setOnClickListener { currentTrack?.let { retryLyrics(it) } }
+
+        p.seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                val dur = durationMs()
+                if (dur > 0) p.timePos.text = Ui.time(dur * progress / 1000)
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar) {
+                seeking = true
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar) {
+                seeking = false
+                val dur = durationMs()
+                if (dur > 0) controller?.seekTo(dur * seekBar.progress / 1000)
+            }
+        })
+
+        lyricsAdapter = LyricsAdapter { line ->
+            controller?.seekTo(line.timeMs)
+            userScrollUntil = 0L
+        }
+        p.lyricsList.layoutManager = LinearLayoutManager(this)
+        p.lyricsList.adapter = lyricsAdapter
+        p.lyricsList.itemAnimator = null
+        p.lyricsList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                // Se scorri il testo a mano, per qualche secondo non lo riporto alla riga cantata
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) userScrollUntil = SystemClock.uptimeMillis() + 4_000
+            }
+        })
+    }
+
+    private fun durationMs(): Long =
+        controller?.duration?.takeIf { it > 0 } ?: currentTrack?.durationMs ?: 0L
+
+    private fun openPlayer() {
+        if (currentTrack == null || p.playerRoot.isVisible) return
+        hideKeyboard()
+        p.playerRoot.isVisible = true
+        p.playerRoot.translationY = resources.displayMetrics.heightPixels * 0.25f
+        p.playerRoot.alpha = 0f
+        p.playerRoot.animate().translationY(0f).alpha(1f).setDuration(220).start()
+        setBarsColor(playerColor)
+        tick()
+        if (lyricsMode) scrollLyricsTo(lyricsAdapter.current, smooth = false)
+    }
+
+    private fun closePlayer() {
+        if (!p.playerRoot.isVisible) return
+        p.playerRoot.animate().translationY(resources.displayMetrics.heightPixels * 0.25f).alpha(0f)
+            .setDuration(180)
+            .withEndAction {
+                p.playerRoot.isVisible = false
+                p.playerRoot.translationY = 0f
+                p.playerRoot.alpha = 1f
+            }
+            .start()
+        setBarsColor(ContextCompat.getColor(this, R.color.bg))
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setBarsColor(color: Int) {
+        window.statusBarColor = color
+        window.navigationBarColor = color
+    }
+
+    private fun setLyricsMode(on: Boolean) {
+        lyricsMode = on
+        p.artPanel.isVisible = !on
+        p.lyricsPanel.isVisible = on
+        p.lyricsCard.isVisible = !on
+        p.toggleLyrics.text = getString(if (on) R.string.cover_button else R.string.lyrics_button)
+        val icon = ContextCompat.getDrawable(this, if (on) R.drawable.ic_album else R.drawable.ic_lyrics)?.mutate()
+        icon?.setTint(ContextCompat.getColor(this, R.color.text_primary))
+        p.toggleLyrics.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null)
+        if (on) {
+            userScrollUntil = 0L
+            p.lyricsList.post { scrollLyricsTo(lyricsAdapter.current, smooth = false) }
+        }
+    }
+
+    private fun scrollLyricsTo(index: Int, smooth: Boolean) {
+        val lm = p.lyricsList.layoutManager as? LinearLayoutManager ?: return
+        if (index < 0) {
+            lm.scrollToPositionWithOffset(0, 0)
+            return
+        }
+        if (!smooth) {
+            lm.scrollToPositionWithOffset(index, p.lyricsList.height / 4)
+            return
+        }
+        val scroller = object : LinearSmoothScroller(this) {
+            override fun calculateDtToFit(viewStart: Int, viewEnd: Int, boxStart: Int, boxEnd: Int, snapPreference: Int): Int =
+                (boxStart + (boxEnd - boxStart) / 4) - viewStart
+
+            override fun calculateSpeedPerPixel(displayMetrics: DisplayMetrics): Float = 70f / displayMetrics.densityDpi
+        }
+        scroller.targetPosition = index
+        lm.startSmoothScroll(scroller)
+    }
+
+    /** Colore del player preso dalla copertina, scurito quanto basta per leggere bene il testo bianco. */
+    private fun applyPalette(bitmap: Bitmap?, t: Track) {
+        val base = ContextCompat.getColor(this, R.color.player_bg)
+        if (bitmap == null) {
+            setPlayerColor(base)
+            return
+        }
+        lifecycleScope.launch {
+            val color = withContext(Dispatchers.Default) {
+                try {
+                    val pal = Palette.from(bitmap).maximumColorCount(16).generate()
+                    val c = pal.darkMutedSwatch?.rgb ?: pal.mutedSwatch?.rgb
+                        ?: pal.darkVibrantSwatch?.rgb ?: pal.dominantSwatch?.rgb ?: base
+                    var dark = c
+                    repeat(8) {
+                        if (ColorUtils.calculateLuminance(dark) > 0.06) dark = ColorUtils.blendARGB(dark, Color.BLACK, 0.25f)
+                    }
+                    dark
+                } catch (e: Exception) {
+                    base
+                }
+            }
+            if (currentTrack?.id == t.id) setPlayerColor(color)
+        }
+    }
+
+    private fun setPlayerColor(color: Int) {
+        playerColor = color
+        p.playerRoot.setBackgroundColor(color)
+        miniBg.setColor(color)
+        cardBg.setColor(ColorUtils.blendARGB(color, Color.WHITE, 0.09f))
+        b.miniPlay.setColorFilter(color)
+        if (p.playerRoot.isVisible) setBarsColor(color)
+    }
+
+    private fun showQueue() {
+        val c = controller ?: return
+        val n = c.mediaItemCount
+        if (n == 0) return
+        val current = c.currentMediaItemIndex
+        val names = Array(n) { i ->
+            val md = c.getMediaItemAt(i).mediaMetadata
+            val text = "${md.title ?: ""} — ${md.artist ?: ""}"
+            if (i == current) "▶  $text" else text
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.queue_title)
+            .setItems(names) { _, which ->
+                c.seekToDefaultPosition(which)
+                c.play()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+        dialog.listView?.setSelection((current - 2).coerceAtLeast(0))
+    }
+
+    // ================================================================== testi
+
+    private fun loadLyrics(t: Track) {
+        lyricsJob?.cancel()
+        currentLyrics = null
+        lyricsAdapter.submit(emptyList(), false)
+        showLyricsMessage(getString(R.string.lyrics_searching), retry = false)
+        p.lyricsCardLine.text = getString(R.string.lyrics_searching)
+        p.lyricsBadge.isVisible = false
+        p.lyricsHint.text = ""
+        lyricsJob = lifecycleScope.launch {
+            val allow = prefs.lyrics && prefs.downloadsAllowed()
+            val result = try {
+                LyricsRepo.get(this@MainActivity, t, allow)
+            } catch (e: Exception) {
+                LyricsRepo.Result.Offline
+            }
+            if (currentTrack?.id == t.id) applyLyrics(result)
+        }
+    }
+
+    private fun retryLyrics(t: Track) {
+        if (!prefs.manualAllowed()) {
+            showToast(getString(R.string.refresh_offline))
+            return
+        }
+        lyricsJob?.cancel()
+        showLyricsMessage(getString(R.string.lyrics_searching), retry = false)
+        lyricsJob = lifecycleScope.launch {
+            val result = try {
+                LyricsRepo.get(this@MainActivity, t, allowNetwork = true, force = true)
+            } catch (e: Exception) {
+                LyricsRepo.Result.Offline
+            }
+            if (currentTrack?.id == t.id) applyLyrics(result)
+        }
+    }
+
+    private fun applyLyrics(result: LyricsRepo.Result) {
+        when (result) {
+            is LyricsRepo.Result.Found -> {
+                val ly = result.lyrics
+                if (ly.instrumental || ly.lines.isEmpty()) {
+                    currentLyrics = null
+                    lyricsAdapter.submit(emptyList(), false)
+                    showLyricsMessage(getString(R.string.lyrics_instrumental), retry = false)
+                    p.lyricsCardLine.text = getString(R.string.lyrics_instrumental)
+                    return
+                }
+                currentLyrics = ly
+                lyricsAdapter.submit(ly.lines, ly.synced)
+                p.lyricsMessage.isVisible = false
+                p.lyricsList.isVisible = true
+                p.lyricsBadge.isVisible = true
+                p.lyricsBadge.text = getString(if (ly.synced) R.string.synced else R.string.not_synced)
+                p.lyricsHint.text = getString(
+                    if (ly.synced) R.string.lyrics_source_synced else R.string.lyrics_source,
+                    ly.source,
+                )
+                p.lyricsCardLine.text = if (ly.synced) {
+                    ly.lines.firstOrNull { it.text.isNotEmpty() }?.text.orEmpty()
+                } else {
+                    getString(R.string.lyrics_tap)
+                }
+                tick()
+                if (lyricsMode) p.lyricsList.post { scrollLyricsTo(lyricsAdapter.current, smooth = false) }
+            }
+            LyricsRepo.Result.NotFound -> {
+                currentLyrics = null
+                showLyricsMessage(getString(R.string.lyrics_none), retry = true)
+                p.lyricsCardLine.text = getString(R.string.lyrics_none)
+            }
+            LyricsRepo.Result.Offline -> {
+                currentLyrics = null
+                showLyricsMessage(getString(R.string.lyrics_offline), retry = true)
+                p.lyricsCardLine.text = getString(R.string.lyrics_none)
+            }
+        }
+    }
+
+    private fun showLyricsMessage(text: String, retry: Boolean) {
+        p.lyricsList.isVisible = false
+        p.lyricsMessage.isVisible = true
+        p.lyricsMessageText.text = text
+        p.lyricsRetry.isVisible = retry
+        p.lyricsBadge.isVisible = false
+        p.lyricsHint.text = ""
+    }
+
+    // ================================================================== info brano
+
+    private fun setupInfo() {
+        Ui.roundCorners(info.infoCover, Ui.dp(this, 16).toFloat())
+        Ui.roundCorners(info.infoCoverPh, Ui.dp(this, 16).toFloat())
+        info.infoBack.setOnClickListener { info.infoRoot.isVisible = false }
+        info.infoRefresh.setOnClickListener { infoTrack?.let { refreshOnline(it) } }
+        info.infoFix.setOnClickListener { infoTrack?.let { showFixDialog(it) } }
+    }
+
+    private fun showInfo(t: Track) {
+        infoTrack = t
+        info.infoRoot.isVisible = true
+        info.infoRoot.scrollTo(0, 0)
+        fillInfo(t)
+    }
+
+    private fun fillInfo(t: Track) {
+        val none = getString(R.string.none)
+        val ti = Store.readInfo(this, t.key) ?: TrackInfo()
+        info.infoTitle.text = t.title
+        info.infoArtist.text = t.artist
+        info.infoAlbum.text = t.rawAlbum.ifEmpty { ti.album }.ifEmpty { none }
+        info.infoYear.text = if (t.year > 0) t.year.toString() else ti.year.ifEmpty { none }
+        info.infoGenre.text = ti.genre.ifEmpty { none }
+        info.infoTrack.text = if (t.trackNumber > 0) t.trackNumber.toString() else ti.trackNo.ifEmpty { none }
+        info.infoDuration.text = Ui.time(t.durationMs)
+        info.infoFormat.text = formatName(t)
+        info.infoFile.text = t.path?.removePrefix("/storage/emulated/0/") ?: t.uri.toString()
+
+        val coverFile = Store.coverFile(this, t.key)
+        info.infoSrcCover.text = when {
+            ti.coverSource == Enricher.SRC_FILE -> getString(R.string.src_file)
+            coverFile.exists() && ti.coverSource.isNotEmpty() -> ti.coverSource
+            else -> getString(R.string.src_none)
+        }
+        info.infoSrcInfo.text = ti.infoSource.ifEmpty {
+            if (t.rawAlbum.isNotEmpty()) getString(R.string.src_tags) else getString(R.string.src_none)
+        }
+        val ly = currentLyrics
+        info.infoSrcLyrics.text = when {
+            t.id == currentTrack?.id && ly != null -> ly.source
+            Store.hasLyrics(this, t.key) -> getString(R.string.src_saved)
+            else -> getString(R.string.src_none)
+        }
+        CoverLoader.bind(lifecycleScope, info.infoCover, info.infoCoverPh, t, Ui.dp(this, 128))
+
+        // Bitrate letto dal file, senza bloccare l'interfaccia
+        lifecycleScope.launch {
+            val kbps = withContext(Dispatchers.IO) {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(this@MainActivity, t.uri)
+                    mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()?.div(1000)
+                } catch (e: Exception) {
+                    null
+                } finally {
+                    try {
+                        mmr.release()
+                    } catch (e: Exception) {
+                        // niente da fare
+                    }
+                }
+            }
+            if (infoTrack?.id == t.id && kbps != null && kbps > 0) {
+                info.infoFormat.text = getString(R.string.track_subtitle, formatName(t), "$kbps kbps")
+            }
+        }
+    }
+
+    private fun formatName(t: Track): String {
+        val mime = t.mimeType.orEmpty().lowercase(Locale.ROOT)
+        val ext = t.path?.substringAfterLast('.', "")?.uppercase(Locale.ROOT).orEmpty()
+        return when {
+            "mpeg" in mime || ext == "MP3" -> "MP3"
+            "flac" in mime || ext == "FLAC" -> "FLAC"
+            "ogg" in mime || "opus" in mime -> if (ext.isNotEmpty()) ext else "OGG"
+            "wav" in mime -> "WAV"
+            "mp4" in mime || "aac" in mime || "m4a" in mime -> if (ext.isNotEmpty()) ext else "M4A"
+            ext.isNotEmpty() -> ext
+            else -> mime.substringAfter('/').uppercase(Locale.ROOT).ifEmpty { "?" }
+        }
+    }
+
+    private fun refreshOnline(t: Track) {
+        if (!prefs.manualAllowed()) {
+            showToast(getString(R.string.refresh_offline))
+            return
+        }
+        showToast(getString(R.string.refreshing))
+        lifecycleScope.launch {
+            try {
+                Enricher.ensure(this@MainActivity, t, allowNetwork = true, force = true)
+                val ly = LyricsRepo.get(this@MainActivity, t, allowNetwork = true, force = true)
+                if (currentTrack?.id == t.id) applyLyrics(ly)
+            } catch (e: Exception) {
+                // la rete può mancare: resta quanto già salvato
+            }
+            CoverLoader.invalidate(t.key)
+            if (currentTrack?.id == t.id) bindNowPlaying(t)
+            if (infoTrack?.id == t.id && info.infoRoot.isVisible) fillInfo(t)
+            showToast(getString(R.string.refresh_done))
+        }
+    }
+
+    private fun showFixDialog(t: Track) {
+        val ti = Store.readInfo(this, t.key) ?: TrackInfo()
+        val pad = Ui.dp(this, 20)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, Ui.dp(this@MainActivity, 8), pad, 0)
+        }
+        fun field(hint: Int, value: String) = EditText(this).apply {
+            setHint(hint)
+            setText(value)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            setSingleLine(true)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+            setHintTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+        }
+        val titleField = field(R.string.info_fix_hint_title, ti.fixTitle.ifEmpty { t.title })
+        val artistField = field(R.string.info_fix_hint_artist, ti.fixArtist.ifEmpty { t.rawArtist })
+        box.addView(titleField)
+        box.addView(artistField)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.info_fix_title)
+            .setView(box)
+            .setPositiveButton(R.string.info_fix_save) { _, _ ->
+                val newTitle = titleField.text.toString().trim()
+                if (newTitle.isEmpty()) return@setPositiveButton
+                Enricher.setFix(this, t, newTitle, artistField.text.toString().trim())
+                CoverLoader.invalidate(t.key)
+                refreshOnline(t)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    // ================================================================== impostazioni
+
+    private fun setupSettings() {
+        st.settingsBack.setOnClickListener { st.settingsRoot.isVisible = false }
+        st.rowStopOnClose.setOnClickListener {
+            prefs.stopOnClose = !prefs.stopOnClose
+            bindSettings()
+        }
+        st.rowContinueHome.setOnClickListener {
+            prefs.continueOnHome = !prefs.continueOnHome
+            bindSettings()
+        }
+        st.rowNormalize.setOnClickListener {
+            prefs.normalize = !prefs.normalize
+            bindSettings()
+        }
+        st.rowAuto.setOnClickListener {
+            prefs.autoDownload = !prefs.autoDownload
+            bindSettings()
+            if (prefs.autoDownload) startEnrichment()
+        }
+        st.rowWifi.setOnClickListener {
+            prefs.wifiOnly = !prefs.wifiOnly
+            bindSettings()
+            startEnrichment()
+        }
+        st.rowLyrics.setOnClickListener {
+            prefs.lyrics = !prefs.lyrics
+            bindSettings()
+        }
+        st.cacheClear.setOnClickListener {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { Store.clear(this@MainActivity) }
+                CoverLoader.clearAll()
+                rowAdapter.notifyDataSetChanged()
+                recentAdapter.notifyDataSetChanged()
+                currentTrack?.let { bindNowPlaying(it) }
+                updateCacheSize()
+                showToast(getString(R.string.set_cache_cleared))
+            }
+        }
+        st.versionText.text = getString(R.string.set_version, BuildConfig.VERSION_NAME)
+        st.checkUpdates.setOnClickListener { checkUpdates(silent = false) }
+    }
+
+    private fun showSettings() {
+        hideKeyboard()
+        bindSettings()
+        updateCacheSize()
+        st.settingsRoot.isVisible = true
+        st.settingsRoot.scrollTo(0, 0)
+    }
+
+    private fun bindSettings() {
+        st.swStopOnClose.isChecked = prefs.stopOnClose
+        st.swContinueHome.isChecked = prefs.continueOnHome
+        st.swNormalize.isChecked = prefs.normalize
+        st.swAuto.isChecked = prefs.autoDownload
+        st.swWifi.isChecked = prefs.wifiOnly
+        st.swLyrics.isChecked = prefs.lyrics
+    }
+
+    private fun updateCacheSize() {
+        lifecycleScope.launch {
+            val bytes = withContext(Dispatchers.IO) { Store.sizeBytes(this@MainActivity) }
+            val text = if (bytes < 1024 * 1024) {
+                "${bytes / 1024} KB"
+            } else {
+                String.format(Locale.ITALIAN, "%.1f MB", bytes / 1024.0 / 1024.0)
+            }
+            st.titleCache.text = getString(R.string.set_cache, text)
+        }
+    }
+
+    private fun checkUpdates(silent: Boolean) {
+        lifecycleScope.launch {
+            if (!silent) showToast(getString(R.string.update_checking))
+            prefs.lastUpdateCheck = System.currentTimeMillis()
+            val release = try {
+                Updates.latest()
+            } catch (e: Exception) {
+                if (!silent) showToast(getString(R.string.update_error))
+                return@launch
+            }
+            if (release == null || !Updates.isNewer(release.version, BuildConfig.VERSION_NAME)) {
+                if (!silent) showToast(getString(R.string.update_none))
+                return@launch
+            }
+            if (isFinishing) return@launch
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle(getString(R.string.update_available_title, release.version))
+                .setMessage(release.notes.ifEmpty { getString(R.string.update_available_text) })
+                .setPositiveButton(R.string.update_install) { _, _ -> installUpdate(release) }
+                .setNegativeButton(R.string.update_later, null)
+                .show()
+        }
+    }
+
+    private fun installUpdate(release: Updates.Release) {
+        lifecycleScope.launch {
+            showToast(getString(R.string.update_downloading))
+            try {
+                val apk = Updates.download(this@MainActivity, release)
+                if (!Updates.install(this@MainActivity, apk)) showToast(getString(R.string.update_permission))
+            } catch (e: Exception) {
+                showToast(getString(R.string.update_failed, e.message.orEmpty()))
+            }
+        }
+    }
+
+    // ================================================================== varie
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(InputMethodManager::class.java)
+        imm?.hideSoftInputFromWindow(b.searchInput.windowToken, 0)
+        b.searchInput.clearFocus()
+    }
+
+    private fun showToast(text: String) {
+        toast?.cancel()
+        toast = Toast.makeText(this, text, Toast.LENGTH_SHORT).also { it.show() }
+    }
+}

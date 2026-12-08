@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#0F1115</color>
+    <color name="surface">#1A1D23</color>
+    <color name="surface_high">#242833</color>
+    <color name="outline">#2E333D</color>
+    <color name="divider">#262A32</color>
+    <color name="text_primary">#F2F1EE</color>
+    <color name="text_secondary">#A3A8B3</color>
+    <color name="accent">#FF9A62</color>
+    <color name="accent_light">#FFB98F</color>
+    <color name="on_accent">#1A1209</color>
+    <color name="player_bg">#1B3440</color>
+    <color name="launcher_bg">#1B3440</color>
+</resources>

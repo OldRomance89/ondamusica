@@ -1,0 +1,11 @@
+# Avvisi automatici quando escono aggiornamenti (anche di sicurezza) per action e librerie
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly

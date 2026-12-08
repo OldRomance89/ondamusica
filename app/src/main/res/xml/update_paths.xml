@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Solo la cartella degli aggiornamenti scaricati viene condivisa con l'installer di sistema -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>
