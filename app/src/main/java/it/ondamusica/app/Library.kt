@@ -84,7 +84,12 @@ object MusicLibrary {
         uri != null && uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY
 
     @Suppress("DEPRECATION")
-    suspend fun load(context: Context, unknownArtist: String, unknownAlbum: String): List<Track> =
+    suspend fun load(
+        context: Context,
+        unknownArtist: String,
+        unknownAlbum: String,
+        minDurationMs: Long,
+    ): List<Track> =
         withContext(Dispatchers.IO) {
             if (!hasPermission(context)) return@withContext emptyList<Track>()
             val projection = arrayOf(
@@ -119,7 +124,7 @@ object MusicLibrary {
                 val iName = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
                 while (c.moveToNext()) {
                     val duration = c.getLong(iDuration)
-                    if (duration in 1 until MIN_DURATION_MS) continue // suonerie e notifiche
+                    if (duration in 1 until minDurationMs) continue // suonerie e notifiche
                     val id = c.getLong(iId)
                     val fileName = c.getString(iName).orEmpty().substringBeforeLast('.')
                     val title = clean(c.getString(iTitle)).ifEmpty { clean(fileName) }.ifEmpty { "?" }
@@ -155,6 +160,4 @@ object MusicLibrary {
         val s = Safety.cleanText(raw, 200)
         return if (s.equals("<unknown>", ignoreCase = true)) "" else s
     }
-
-    private const val MIN_DURATION_MS = 20_000L
 }

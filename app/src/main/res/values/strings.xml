@@ -46,7 +46,9 @@
     <string name="cover_button">Copertina</string>
     <string name="info_button">Info brano</string>
     <string name="queue_button">Coda</string>
-    <string name="queue_title">Coda di riproduzione</string>
+    <string name="queue_title">In coda</string>
+    <string name="queue_now">In riproduzione</string>
+    <string name="queue_remove">Togli dalla coda</string>
     <string name="synced">SINCRONIZZATO</string>
     <string name="not_synced">NON SINCRONIZZATO</string>
     <string name="lyrics_hint">Tocca una riga per saltare in quel punto</string>
@@ -99,6 +101,14 @@
     <string name="set_continue_home_sub">La musica continua anche a schermo spento</string>
     <string name="set_normalize">Volume uniforme</string>
     <string name="set_normalize_sub">Stesso volume tra brani diversi</string>
+    <string name="set_library">LIBRERIA</string>
+    <string name="set_min_length">Escludi i brani brevi</string>
+    <string name="set_min_length_sub">Non mostra e non riproduce i file più corti (es. suonerie e notifiche)</string>
+    <string name="min_length_none">Nessuno</string>
+    <string name="min_length_seconds">Sotto %1$d s</string>
+    <string name="min_length_title">Escludi i brani più corti di</string>
+    <string name="min_length_option_none">Non escludere niente</string>
+    <string name="min_length_option">%1$d secondi</string>
     <string name="set_downloads">COPERTINE, INFO E TESTI</string>
     <string name="set_auto">Scarica in automatico</string>
     <string name="set_auto_sub">Una volta sola per brano, poi resta salvato</string>

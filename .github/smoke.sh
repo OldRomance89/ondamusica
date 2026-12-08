@@ -48,11 +48,17 @@ PY
 }
 
 adb shell am start -W -n $P/.MainActivity
-sleep 12; shot 1-avvio
+# aspetta che Android abbia indicizzato i brani
+for i in $(seq 1 20); do
+  dump; grep -q 'text="Brano di prova 1"' /tmp/ui.xml && break; sleep 3
+done
+shot 1-avvio
 tap "Brano di prova 1"; sleep 6; shot 2-player
 tap "Brano successivo"; sleep 4; shot 3-dopo-successivo
 tap "Brano successivo"; sleep 4; shot 4-dopo-successivo-2
 tap "Brano precedente"; sleep 4; shot 5-dopo-precedente
+tap "Coda"; sleep 3; shot 5b-coda
+adb shell input keyevent KEYCODE_BACK; sleep 2
 adb shell dumpsys media_session | grep -iE "state=|description|queue" | head -20
 tap "Chiudi player"; sleep 2
 adb shell input keyevent KEYCODE_HOME; sleep 3

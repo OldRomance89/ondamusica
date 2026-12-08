@@ -28,6 +28,11 @@ class Prefs(context: Context) {
         get() = bool(KEY_NORMALIZE, true)
         set(v) = put(KEY_NORMALIZE, v)
 
+    /** I file più corti di così (es. suonerie) non entrano nella libreria. 0 = nessun limite. */
+    var minSeconds: Int
+        get() = prefs.getInt(KEY_MIN_SECONDS, 30).coerceIn(0, 600)
+        set(v) = prefs.edit().putInt(KEY_MIN_SECONDS, v).apply()
+
     var autoDownload: Boolean
         get() = bool(KEY_AUTO, true)
         set(v) = put(KEY_AUTO, v)
@@ -97,6 +102,7 @@ class Prefs(context: Context) {
         const val KEY_STOP_ON_CLOSE = "stop_on_close"
         const val KEY_CONTINUE_HOME = "continue_home"
         const val KEY_NORMALIZE = "normalize"
+        private const val KEY_MIN_SECONDS = "min_seconds"
         private const val KEY_AUTO = "auto_download"
         private const val KEY_WIFI = "wifi_only"
         private const val KEY_LYRICS = "lyrics"

@@ -38,6 +38,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -54,6 +55,7 @@ import it.ondamusica.app.databinding.ActivityMainBinding
 import it.ondamusica.app.databinding.HeaderLibraryBinding
 import it.ondamusica.app.databinding.LayoutInfoBinding
 import it.ondamusica.app.databinding.LayoutPlayerBinding
+import it.ondamusica.app.databinding.LayoutQueueBinding
 import it.ondamusica.app.databinding.LayoutSettingsBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,6 +78,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var h: HeaderLibraryBinding
     private lateinit var p: LayoutPlayerBinding
     private lateinit var info: LayoutInfoBinding
+    private lateinit var q: LayoutQueueBinding
+    private lateinit var queueAdapter: QueueAdapter
     private lateinit var st: LayoutSettingsBinding
     private lateinit var prefs: Prefs
     private lateinit var rowAdapter: RowAdapter
@@ -108,6 +112,7 @@ class MainActivity : ComponentActivity() {
 
     private val miniBg = GradientDrawable()
     private val cardBg = GradientDrawable()
+    private val sheetBg = GradientDrawable()
 
     private val libraryObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = scheduleReload()
@@ -148,6 +153,15 @@ class MainActivity : ComponentActivity() {
                 onTrackChanged()
             }
             updateControls()
+            if (q.queueRoot.isVisible &&
+                events.containsAny(
+                    Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                )
+            ) {
+                refreshQueue(scrollToCurrent = false)
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) = showToast(getString(R.string.error_play))
@@ -161,12 +175,14 @@ class MainActivity : ComponentActivity() {
         setContentView(b.root)
         p = b.player
         info = b.info
+        q = b.queuePanel
         st = b.settingsPanel
         prefs = Prefs(this)
         playerColor = ContextCompat.getColor(this, R.color.player_bg)
 
         setupLibrary()
         setupPlayer()
+        setupQueue()
         setupInfo()
         setupSettings()
         setPlayerColor(playerColor)
@@ -239,6 +255,7 @@ class MainActivity : ComponentActivity() {
         when {
             st.settingsRoot.isVisible -> st.settingsRoot.isVisible = false
             info.infoRoot.isVisible -> info.infoRoot.isVisible = false
+            q.queueRoot.isVisible -> hideQueue()
             p.playerRoot.isVisible -> closePlayer()
             openGroup != null -> closeGroup()
             query.isNotEmpty() -> b.searchInput.setText("")
@@ -265,7 +282,15 @@ class MainActivity : ComponentActivity() {
         b.list.adapter = ConcatAdapter(HeaderAdapter(h.root), rowAdapter)
         b.list.itemAnimator = null
 
-        recentAdapter = RecentAdapter(lifecycleScope) { t -> playTracks(listOf(t), 0, getString(R.string.recent)) }
+        recentAdapter = RecentAdapter(lifecycleScope) { t ->
+            // La coda è tutta la libreria a partire da quel brano, così "successivo" funziona
+            val index = tracks.indexOfFirst { it.id == t.id }
+            if (index >= 0) {
+                playTracks(tracks, index, getString(R.string.queue_from_tracks))
+            } else {
+                playTracks(listOf(t), 0, getString(R.string.recent))
+            }
+        }
         h.recentList.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         h.recentList.adapter = recentAdapter
         h.recentList.itemAnimator = null
@@ -320,7 +345,12 @@ class MainActivity : ComponentActivity() {
         if (!quiet && tracks.isEmpty()) showMessage(getString(R.string.loading))
         lifecycleScope.launch {
             val list = try {
-                MusicLibrary.load(this@MainActivity, getString(R.string.unknown_artist), getString(R.string.unknown_album))
+                MusicLibrary.load(
+                    this@MainActivity,
+                    getString(R.string.unknown_artist),
+                    getString(R.string.unknown_album),
+                    prefs.minSeconds * 1000L,
+                )
             } catch (e: Exception) {
                 emptyList()
             }
@@ -601,12 +631,13 @@ class MainActivity : ComponentActivity() {
             if (p.playerRoot.isVisible) closePlayer()
             return
         }
+        val changed = t.id != currentTrack?.id
+        currentTrack = t
         if (openPlayerWhenReady) {
             openPlayerWhenReady = false
             openPlayer()
         }
-        if (t.id == currentTrack?.id) return
-        currentTrack = t
+        if (!changed) return
         prefs.addRecent(t.id)
         refreshRecent()
         bindNowPlaying(t)
@@ -871,29 +902,85 @@ class MainActivity : ComponentActivity() {
         p.playerRoot.setBackgroundColor(color)
         miniBg.setColor(color)
         cardBg.setColor(ColorUtils.blendARGB(color, Color.WHITE, 0.09f))
+        sheetBg.setColor(ColorUtils.blendARGB(color, Color.WHITE, 0.05f))
         b.miniPlay.setColorFilter(color)
         if (p.playerRoot.isVisible) setBarsColor(color)
     }
 
-    private fun showQueue() {
-        val c = controller ?: return
-        val n = c.mediaItemCount
-        if (n == 0) return
-        val current = c.currentMediaItemIndex
-        val names = Array(n) { i ->
-            val md = c.getMediaItemAt(i).mediaMetadata
-            val text = "${md.title ?: ""} — ${md.artist ?: ""}"
-            if (i == current) "▶  $text" else text
+    private fun setupQueue() {
+        val r = Ui.dp(this, 24).toFloat()
+        sheetBg.cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        q.queueSheet.background = sheetBg
+        queueAdapter = QueueAdapter(
+            lifecycleScope,
+            onPlay = { e ->
+                controller?.let {
+                    it.seekToDefaultPosition(e.index)
+                    it.play()
+                }
+            },
+            onRemove = { e -> controller?.removeMediaItem(e.index) },
+        )
+        q.queueList.layoutManager = LinearLayoutManager(this)
+        q.queueList.adapter = queueAdapter
+        q.queueList.itemAnimator = null
+        q.queueScrim.setOnClickListener { hideQueue() }
+        q.queueClose.setOnClickListener { hideQueue() }
+    }
+
+    /** Coda nell'ordine di riproduzione (anche con la riproduzione casuale attiva). */
+    private fun queueEntries(): Pair<List<QueueEntry>, Int> {
+        val c = controller ?: return emptyList<QueueEntry>() to -1
+        val timeline = c.currentTimeline
+        if (timeline.isEmpty) return emptyList<QueueEntry>() to -1
+        val shuffle = c.shuffleModeEnabled
+        val order = ArrayList<Int>(timeline.windowCount)
+        var i = timeline.getFirstWindowIndex(shuffle)
+        while (i != C.INDEX_UNSET && order.size < timeline.windowCount) {
+            order += i
+            i = timeline.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, shuffle)
         }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.queue_title)
-            .setItems(names) { _, which ->
-                c.seekToDefaultPosition(which)
-                c.play()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-        dialog.listView?.setSelection((current - 2).coerceAtLeast(0))
+        val entries = order.filter { it < c.mediaItemCount }.map { idx ->
+            val item = c.getMediaItemAt(idx)
+            val t = item.mediaId.toLongOrNull()?.let { MusicLibrary.find(it) }
+            QueueEntry(
+                index = idx,
+                track = t,
+                title = t?.title ?: item.mediaMetadata.title?.toString().orEmpty(),
+                artist = t?.artist ?: item.mediaMetadata.artist?.toString().orEmpty(),
+            )
+        }
+        return entries to c.currentMediaItemIndex
+    }
+
+    private fun refreshQueue(scrollToCurrent: Boolean) {
+        val (entries, current) = queueEntries()
+        queueAdapter.submit(entries, current)
+        q.queueContext.text = listOf(p.playerContext.text.toString(), countText(entries.size))
+            .filter { it.isNotBlank() }
+            .joinToString(" · ")
+        if (scrollToCurrent) {
+            val pos = entries.indexOfFirst { it.index == current }.coerceAtLeast(0)
+            (q.queueList.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(pos, 0)
+        }
+    }
+
+    private fun showQueue() {
+        if (controller == null || q.queueRoot.isVisible) return
+        refreshQueue(scrollToCurrent = true)
+        q.queueRoot.isVisible = true
+        q.queueScrim.alpha = 0f
+        q.queueScrim.animate().alpha(1f).setDuration(200).start()
+        q.queueSheet.translationY = resources.displayMetrics.heightPixels.toFloat()
+        q.queueSheet.animate().translationY(0f).setDuration(240).start()
+    }
+
+    private fun hideQueue() {
+        if (!q.queueRoot.isVisible) return
+        q.queueScrim.animate().alpha(0f).setDuration(180).start()
+        q.queueSheet.animate().translationY(resources.displayMetrics.heightPixels.toFloat()).setDuration(200)
+            .withEndAction { q.queueRoot.isVisible = false }
+            .start()
     }
 
     // ================================================================== testi
@@ -1254,6 +1341,7 @@ class MainActivity : ComponentActivity() {
             prefs.lyrics = !prefs.lyrics
             bindSettings()
         }
+        st.rowMinLength.setOnClickListener { chooseMinLength() }
         st.cacheClear.setOnClickListener {
             lifecycleScope.launch {
                 withContext(Dispatchers.IO) { Store.clear(this@MainActivity) }
@@ -1267,6 +1355,35 @@ class MainActivity : ComponentActivity() {
         }
         st.versionText.text = getString(R.string.set_version, BuildConfig.VERSION_NAME)
         st.checkUpdates.setOnClickListener { checkUpdates(silent = false) }
+    }
+
+    private fun chooseMinLength() {
+        val values = intArrayOf(0, 10, 20, 30, 45, 60, 90, 120)
+        val labels = values.map {
+            if (it == 0) getString(R.string.min_length_option_none) else getString(R.string.min_length_option, it)
+        }.toTypedArray()
+        val selected = values.indexOf(prefs.minSeconds).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.min_length_title)
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                dialog.dismiss()
+                if (values[which] == prefs.minSeconds) return@setSingleChoiceItems
+                prefs.minSeconds = values[which]
+                bindSettings()
+                reloadNow()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** Ricarica subito la libreria (es. dopo aver cambiato il filtro sulla durata). */
+    private fun reloadNow() {
+        reloadJob?.cancel()
+        if (loading) {
+            scheduleReload()
+        } else {
+            loadLibrary(quiet = true)
+        }
     }
 
     private fun showSettings() {
@@ -1284,6 +1401,9 @@ class MainActivity : ComponentActivity() {
         st.swAuto.isChecked = prefs.autoDownload
         st.swWifi.isChecked = prefs.wifiOnly
         st.swLyrics.isChecked = prefs.lyrics
+        val min = prefs.minSeconds
+        st.valueMinLength.text =
+            if (min == 0) getString(R.string.min_length_none) else getString(R.string.min_length_seconds, min)
     }
 
     private fun updateCacheSize() {

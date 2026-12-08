@@ -241,6 +241,10 @@
         layout="@layout/layout_player" />
 
     <include
+        android:id="@+id/queuePanel"
+        layout="@layout/layout_queue" />
+
+    <include
         android:id="@+id/info"
         layout="@layout/layout_info" />
 

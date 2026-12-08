@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
 import it.ondamusica.app.databinding.ItemLyricBinding
+import it.ondamusica.app.databinding.ItemQueueBinding
 import it.ondamusica.app.databinding.ItemRecentBinding
 import it.ondamusica.app.databinding.ItemTrackBinding
 import kotlinx.coroutines.CoroutineScope
@@ -224,5 +225,64 @@ class LyricsAdapter(private val onTap: (LyricLine) -> Unit) : RecyclerView.Adapt
         tv.setTextColor(android.graphics.Color.argb((alpha * 255).toInt(), 255, 255, 255))
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
         tv.isClickable = synced
+    }
+}
+
+/** Un brano nella coda, nell'ordine in cui verrà riprodotto. */
+data class QueueEntry(val index: Int, val track: Track?, val title: String, val artist: String)
+
+class QueueAdapter(
+    private val scope: CoroutineScope,
+    private val onPlay: (QueueEntry) -> Unit,
+    private val onRemove: (QueueEntry) -> Unit,
+) : RecyclerView.Adapter<QueueAdapter.VH>() {
+
+    class VH(val b: ItemQueueBinding) : RecyclerView.ViewHolder(b.root)
+
+    var entries: List<QueueEntry> = emptyList()
+        private set
+    private var currentIndex = -1
+
+    fun submit(list: List<QueueEntry>, current: Int) {
+        entries = list
+        currentIndex = current
+        notifyDataSetChanged()
+    }
+
+    override fun getItemCount(): Int = entries.size
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        val b = ItemQueueBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        Ui.roundCorners(b.cover, Ui.dp(parent.context, 8).toFloat())
+        val holder = VH(b)
+        b.root.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION) onPlay(entries[pos])
+        }
+        b.remove.setOnClickListener {
+            val pos = holder.bindingAdapterPosition
+            if (pos != RecyclerView.NO_POSITION) onRemove(entries[pos])
+        }
+        return holder
+    }
+
+    override fun onBindViewHolder(holder: VH, position: Int) {
+        val e = entries[position]
+        val b = holder.b
+        val ctx = b.root.context
+        val current = e.index == currentIndex
+        b.root.isActivated = current
+        b.title.text = e.title
+        b.title.setTextColor(ContextCompat.getColor(ctx, if (current) R.color.accent else R.color.text_primary))
+        b.subtitle.text = e.track?.let { ctx.getString(R.string.track_subtitle, e.artist, Ui.time(it.durationMs)) } ?: e.artist
+        b.playing.isVisible = current
+        b.remove.isVisible = !current
+        val t = e.track
+        if (t != null) {
+            CoverLoader.bind(scope, b.cover, b.coverPh, t, Ui.dp(ctx, 46))
+        } else {
+            b.cover.setImageDrawable(null)
+            b.coverPh.text = "♪"
+        }
     }
 }
