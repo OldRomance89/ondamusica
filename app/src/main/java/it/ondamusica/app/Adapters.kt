@@ -244,9 +244,6 @@ class QueueAdapter(
     var currentIndex = -1
         private set
 
-    /** Con la riproduzione casuale l'ordine mostrato non è quello della coda: niente trascinamento. */
-    var dragEnabled = true
-
     fun submit(list: List<QueueEntry>, current: Int) {
         items.clear()
         items.addAll(list)
@@ -279,7 +276,7 @@ class QueueAdapter(
             if (pos != RecyclerView.NO_POSITION) onPlay(items[pos])
         }
         b.drag.setOnTouchListener { _, e ->
-            if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && dragEnabled) onStartDrag(holder)
+            if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) onStartDrag(holder)
             false
         }
         return holder
@@ -295,7 +292,6 @@ class QueueAdapter(
         b.title.setTextColor(ContextCompat.getColor(ctx, if (current) R.color.accent else R.color.text_primary))
         b.subtitle.text = e.track?.let { ctx.getString(R.string.track_subtitle, e.artist, Ui.time(it.durationMs)) } ?: e.artist
         b.playing.isVisible = current
-        b.drag.isVisible = dragEnabled
         val t = e.track
         if (t != null) {
             CoverLoader.bind(scope, b.cover, b.coverPh, t, Ui.dp(ctx, 46))

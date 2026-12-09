@@ -78,6 +78,13 @@ for m in re.finditer(r'<node [^>]*>', x):
             break
 PY
 }
+queue_titles() { dump; python3 - "$1" <<'PY'
+import re, sys
+x = open('/tmp/ui.xml', encoding='utf-8').read()
+i = x.find('id/queueList"')
+print(sys.argv[1], [re.search(r' text="([^"]*)"', m.group(0)).group(1) for m in re.finditer(r'<node [^>]*id/title"[^>]*>', x[i:])] if i >= 0 else "coda non visibile")
+PY
+}
 titles() { dump; grep -o 'resource-id="it.ondamusica.app:id/title"[^>]*' /tmp/ui.xml >/dev/null; python3 - <<'PY'
 import re
 x = open('/tmp/ui.xml', encoding='utf-8').read()
@@ -111,6 +118,18 @@ read RX RY <<< "$(pos Sposta 3)"; echo "TOGLI riga a y=$RY"
 adb shell input swipe 200 $RY 5 $RY 120; sleep 3; shot 6-coda-dopo-modifiche
 echo "CODA DOPO: $(grep -o 'text="Libreria · Brani · [0-9]* brani"' /tmp/ui.xml)"
 adb shell input keyevent KEYCODE_BACK; sleep 2
+# Riproduzione casuale: anche qui si deve poter riordinare
+tap "Riproduzione casuale"; sleep 2
+tap "Coda"; sleep 3
+queue_titles "CASUALE PRIMA:"
+read DX DY <<< "$(pos Sposta 2)"; read EX EY <<< "$(pos Sposta 4)"
+adb shell input swipe $DX $DY $DX $((EY+10)) 1500; sleep 2
+queue_titles "CASUALE DOPO:"
+sleep 4; queue_titles "CASUALE DOPO 4s:"; shot 6b-coda-casuale
+adb shell input keyevent KEYCODE_BACK; sleep 2
+tap "Brano successivo"; sleep 3; nowplaying; echo "(atteso: il 2o della lista CASUALE DOPO)"
+pause
+tap "Riproduzione casuale"; sleep 1
 tap "Testo"; sleep 3; shot 7-testo
 tap "Copertina"; sleep 2
 # trascina giù per chiudere il player

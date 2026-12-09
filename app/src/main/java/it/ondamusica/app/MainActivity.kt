@@ -48,6 +48,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import androidx.palette.graphics.Palette
 import androidx.recyclerview.widget.ConcatAdapter
@@ -1103,7 +1104,7 @@ class MainActivity : ComponentActivity() {
             val pos = holder.bindingAdapterPosition
             val entry = queueAdapter.entries.getOrNull(pos) ?: return 0
             val isCurrent = entry.index == queueAdapter.currentIndex
-            val drag = if (queueAdapter.dragEnabled) ItemTouchHelper.UP or ItemTouchHelper.DOWN else 0
+            val drag = ItemTouchHelper.UP or ItemTouchHelper.DOWN
             val swipe = if (isCurrent) 0 else ItemTouchHelper.START or ItemTouchHelper.END
             return makeMovementFlags(drag, swipe)
         }
@@ -1137,8 +1138,19 @@ class MainActivity : ComponentActivity() {
             dragFrom = -1
             dragTo = -1
             queueDragging = false
-            // Senza riproduzione casuale la posizione in lista coincide con quella in coda
-            if (from >= 0 && to >= 0 && from != to) controller?.moveMediaItem(from, to)
+            if (from < 0 || to < 0 || from == to) return
+            val c = controller ?: return
+            if (c.shuffleModeEnabled) {
+                // Casuale attiva: la lista mostrata È l'ordine casuale, quindi si salva quello
+                val order = queueAdapter.entries.map { it.index }.toIntArray()
+                c.sendCustomCommand(
+                    SessionCommand(PlaybackService.CMD_SHUFFLE_ORDER, Bundle.EMPTY),
+                    Bundle().apply { putIntArray(PlaybackService.KEY_ORDER, order) },
+                )
+            } else {
+                // Senza casuale la posizione in lista coincide con quella in coda
+                c.moveMediaItem(from, to)
+            }
         }
     }
 
@@ -1169,9 +1181,7 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshQueue(scrollToCurrent: Boolean) {
         val (entries, current) = queueEntries()
-        val shuffle = controller?.shuffleModeEnabled == true
-        queueAdapter.dragEnabled = !shuffle
-        q.queueHint.text = getString(if (shuffle) R.string.queue_hint_shuffle else R.string.queue_hint)
+        q.queueHint.text = getString(R.string.queue_hint)
         queueAdapter.submit(entries, current)
         q.queueContext.text = listOf(p.playerContext.text.toString(), countText(entries.size))
             .filter { it.isNotBlank() }

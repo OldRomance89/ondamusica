@@ -51,7 +51,6 @@
     <string name="queue_remove">Togli dalla coda</string>
     <string name="queue_drag">Sposta</string>
     <string name="queue_hint">Trascina ≡ per cambiare l\'ordine · scorri di lato per togliere un brano</string>
-    <string name="queue_hint_shuffle">Scorri di lato per togliere un brano · per cambiare l\'ordine spegni la riproduzione casuale</string>
     <string name="queue_removed">Tolto dalla coda</string>
     <string name="synced">SINCRONIZZATO</string>
     <string name="not_synced">NON SINCRONIZZATO</string>

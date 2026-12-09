@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -17,9 +18,12 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
@@ -33,6 +37,7 @@ import com.google.common.util.concurrent.ListenableFuture
 class PlaybackService : MediaSessionService() {
 
     private var session: MediaSession? = null
+    private var exoPlayer: ExoPlayer? = null
     private lateinit var prefs: Prefs
     private val agc = AutoGain()
     private val handler = Handler(Looper.getMainLooper())
@@ -98,6 +103,8 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
+        exoPlayer = player
+
         val sessionActivity = PendingIntent.getActivity(
             this,
             0,
@@ -144,6 +151,7 @@ class PlaybackService : MediaSessionService() {
             release()
         }
         session = null
+        exoPlayer = null
         super.onDestroy()
     }
 
@@ -158,7 +166,39 @@ class PlaybackService : MediaSessionService() {
                 session.isAutoCompanionController(controller) ||
                 session.isAutomotiveController(controller) ||
                 controller.packageName in TRUSTED_PACKAGES
-            return if (trusted) super.onConnect(session, controller) else MediaSession.ConnectionResult.reject()
+            if (!trusted) return MediaSession.ConnectionResult.reject()
+            if (controller.packageName != packageName) return super.onConnect(session, controller)
+            // Solo l'app stessa può riordinare la coda casuale
+            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                .add(SessionCommand(CMD_SHUFFLE_ORDER, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(commands)
+                .build()
+        }
+
+        /** Nuovo ordine della riproduzione casuale, deciso trascinando i brani nella coda. */
+        @OptIn(UnstableApi::class)
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction != CMD_SHUFFLE_ORDER || controller.packageName != packageName) {
+                return super.onCustomCommand(session, controller, customCommand, args)
+            }
+            val player = exoPlayer
+            val order = args.getIntArray(KEY_ORDER)
+            val count = player?.mediaItemCount ?: 0
+            val valid = player != null && order != null && order.size == count &&
+                order.sorted() == (0 until count).toList()
+            if (!valid) {
+                @Suppress("DEPRECATION")
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+            }
+            player!!.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order!!, System.nanoTime()))
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
 
         /** Solo brani della libreria del telefono: ogni URI viene ricontrollato. */
@@ -180,6 +220,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        const val CMD_SHUFFLE_ORDER = "it.ondamusica.app.SHUFFLE_ORDER"
+        const val KEY_ORDER = "order"
+
         /** Controller di sistema fidati, oltre a quelli riconosciuti direttamente da Media3. */
         private val TRUSTED_PACKAGES = setOf(
             "com.android.systemui",
