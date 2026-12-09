@@ -107,8 +107,9 @@ titles
 read DX DY <<< "$(pos Sposta 2)"; read EX EY <<< "$(pos Sposta 4)"; echo "TRASCINA $DX,$DY -> $EX,$EY"
 adb shell input swipe $DX $DY $DX $((EY+10)) 1500; sleep 3; titles
 # scorri di lato la 3a riga per toglierla
-read RX RY <<< "$(pos title 3)"; echo "TOGLI $RX,$RY"
-adb shell input swipe $((RX+40)) $RY 10 $RY 120; sleep 3; shot 6-coda-dopo-modifiche; titles
+read RX RY <<< "$(pos Sposta 3)"; echo "TOGLI riga a y=$RY"
+adb shell input swipe 200 $RY 5 $RY 120; sleep 3; shot 6-coda-dopo-modifiche
+echo "CODA DOPO: $(grep -o 'text="Libreria · Brani · [0-9]* brani"' /tmp/ui.xml)"
 adb shell input keyevent KEYCODE_BACK; sleep 2
 tap "Testo"; sleep 3; shot 7-testo
 tap "Copertina"; sleep 2
