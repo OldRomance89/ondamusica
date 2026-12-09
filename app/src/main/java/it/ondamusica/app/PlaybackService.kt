@@ -4,10 +4,13 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -32,6 +35,32 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var prefs: Prefs
     private val agc = AutoGain()
+    private val handler = Handler(Looper.getMainLooper())
+
+    /** Mentre suona, la posizione viene salvata ogni 10 secondi (serve a "riprendi da dove eri"). */
+    private val periodicSave = object : Runnable {
+        override fun run() {
+            session?.player?.let { if (it.isPlaying) ResumeStore.save(this@PlaybackService, it) }
+            handler.postDelayed(this, 10_000)
+        }
+    }
+
+    private val resumeListener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (events.containsAny(
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_IS_PLAYING_CHANGED,
+                    Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                    Player.EVENT_REPEAT_MODE_CHANGED,
+                    Player.EVENT_POSITION_DISCONTINUITY,
+                )
+            ) {
+                ResumeStore.save(this@PlaybackService, player)
+            }
+        }
+    }
+
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == Prefs.KEY_NORMALIZE) agc.enabled = prefs.normalize
     }
@@ -80,6 +109,9 @@ class PlaybackService : MediaSessionService() {
             .setCallback(SessionCallback())
             .build()
 
+        player.addListener(resumeListener)
+        handler.postDelayed(periodicSave, 10_000)
+
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this).build().apply {
                 setSmallIcon(R.drawable.ic_note)
@@ -93,6 +125,7 @@ class PlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = session?.player
         if (player == null || prefs.stopOnClose || !player.playWhenReady || player.mediaItemCount == 0) {
+            player?.let { ResumeStore.save(this, it) }
             player?.run {
                 pause()
                 stop()
@@ -104,6 +137,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         prefs.removeOnChange(prefsListener)
+        handler.removeCallbacks(periodicSave)
+        session?.player?.let { ResumeStore.save(this, it) }
         session?.run {
             player.release()
             release()

@@ -2,6 +2,7 @@ package it.ondamusica.app
 
 import android.Manifest
 import android.app.Activity
+import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.RecoverableSecurityException
 import android.content.ComponentName
@@ -22,6 +23,9 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
 import android.util.DisplayMetrics
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -47,6 +51,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.palette.graphics.Palette
 import androidx.recyclerview.widget.ConcatAdapter
+import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.LinearSmoothScroller
 import androidx.recyclerview.widget.RecyclerView
@@ -65,6 +70,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.Collator
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Unica schermata dell'app: libreria, player (copertina o testo), info brano e impostazioni.
@@ -94,6 +100,8 @@ class MainActivity : ComponentActivity() {
     private var tracks: List<Track> = emptyList()
     private var loading = false
     private var permissionRequested = false
+    private var restoreChecked = false
+    private var queueDragging = false
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -153,7 +161,7 @@ class MainActivity : ComponentActivity() {
                 onTrackChanged()
             }
             updateControls()
-            if (q.queueRoot.isVisible &&
+            if (q.queueRoot.isVisible && !queueDragging &&
                 events.containsAny(
                     Player.EVENT_TIMELINE_CHANGED,
                     Player.EVENT_MEDIA_ITEM_TRANSITION,
@@ -220,6 +228,7 @@ class MainActivity : ComponentActivity() {
                 ) ?: return@addListener
             controller = c
             c.addListener(playerListener)
+            tryRestore()
             onTrackChanged()
             updateControls()
         }, ContextCompat.getMainExecutor(this))
@@ -359,6 +368,7 @@ class MainActivity : ComponentActivity() {
             openGroup = openGroup?.let { g -> g.copy(tracks = g.tracks.mapNotNull { MusicLibrary.find(it.id) }) }
             refreshList()
             refreshRecent()
+            tryRestore()
             onTrackChanged()
             startEnrichment()
         }
@@ -583,11 +593,48 @@ class MainActivity : ComponentActivity() {
         if (list.isEmpty()) return
         askNotificationPermission()
         p.playerContext.text = label
+        ResumeStore.saveLabel(this, label)
         c.setMediaItems(list.map(::mediaItem), index.coerceIn(0, list.size - 1), 0L)
         c.prepare()
         c.play()
         hideKeyboard()
         openPlayerWhenReady = true
+    }
+
+    /**
+     * All'apertura dell'app: se non suona niente, ricarica l'ultima coda al punto in cui eri, in pausa.
+     * Serve sia il collegamento al player sia la libreria caricata.
+     */
+    private fun tryRestore() {
+        if (restoreChecked) return
+        val c = controller ?: return
+        if (loading || tracks.isEmpty()) return
+        restoreChecked = true
+        if (c.mediaItemCount > 0) return
+        val state = ResumeStore.load(this) ?: return
+
+        val items = ArrayList<Track>(state.ids.size)
+        var index = -1
+        var foundBefore = 0
+        state.ids.forEachIndexed { i, id ->
+            val t = MusicLibrary.find(id) ?: return@forEachIndexed
+            if (i == state.index) index = items.size
+            if (i < state.index) foundBefore++
+            items += t
+        }
+        if (items.isEmpty()) return
+        val currentFound = index >= 0
+        if (!currentFound) index = foundBefore.coerceAtMost(items.size - 1)
+        val current = items[index]
+        // Brano cancellato o quasi finito: si riparte dall'inizio
+        val position = if (currentFound && state.positionMs < current.durationMs - 3_000) state.positionMs else 0L
+
+        p.playerContext.text = state.label.ifEmpty { getString(R.string.queue_from_tracks) }
+        c.shuffleModeEnabled = state.shuffle
+        c.repeatMode = state.repeatMode
+        c.setMediaItems(items.map(::mediaItem), index, position)
+        c.pause()
+        c.prepare()
     }
 
     /** Il player si apre appena il nuovo brano è caricato. */
@@ -753,16 +800,8 @@ class MainActivity : ComponentActivity() {
         p.playerInfo.setOnClickListener { currentTrack?.let(::showInfo) }
         p.playButton.setOnClickListener { togglePlay() }
         p.prevButton.setOnClickListener { controller?.seekToPrevious() }
-        p.nextButton.setOnClickListener {
-            val c = controller ?: return@setOnClickListener
-            if (c.hasNextMediaItem() || c.mediaItemCount <= 1) {
-                c.seekToNext()
-            } else {
-                // Fine della coda: si riparte dal primo brano
-                val first = c.currentTimeline.getFirstWindowIndex(c.shuffleModeEnabled)
-                c.seekToDefaultPosition(if (first == C.INDEX_UNSET) 0 else first)
-            }
-        }
+        setupPlayerGestures()
+        p.nextButton.setOnClickListener { goNext() }
         p.shuffleButton.setOnClickListener {
             controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
         }
@@ -814,6 +853,109 @@ class MainActivity : ComponentActivity() {
         })
     }
 
+    private fun goNext() {
+        val c = controller ?: return
+        if (c.hasNextMediaItem() || c.mediaItemCount <= 1) {
+            c.seekToNext()
+        } else {
+            // Fine della coda: si riparte dal primo brano
+            val first = c.currentTimeline.getFirstWindowIndex(c.shuffleModeEnabled)
+            c.seekToDefaultPosition(if (first == C.INDEX_UNSET) 0 else first)
+        }
+    }
+
+    /** Con il gesto si passa sempre al brano prima (il pulsante invece, dopo 3 secondi, riavvolge). */
+    private fun goPreviousTrack() {
+        val c = controller ?: return
+        if (c.hasPreviousMediaItem()) c.seekToPreviousMediaItem() else c.seekTo(0L)
+    }
+
+    /**
+     * Gesti sulla copertina: scorri a sinistra = brano successivo, a destra = precedente,
+     * trascina verso il basso = chiudi il player.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupPlayerGestures() {
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        val density = resources.displayMetrics.density
+        var downX = 0f
+        var downY = 0f
+        var mode = 0 // 0 = da decidere, 1 = orizzontale, 2 = verso il basso
+        var tracker: VelocityTracker? = null
+
+        p.artPanel.setOnTouchListener { _, e ->
+            val dx = e.rawX - downX
+            val dy = e.rawY - downY
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX
+                    downY = e.rawY
+                    mode = 0
+                    tracker?.recycle()
+                    tracker = VelocityTracker.obtain().also { it.addMovement(e) }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    tracker?.addMovement(e)
+                    if (mode == 0) {
+                        if (abs(dx) > slop && abs(dx) > abs(dy)) {
+                            mode = 1
+                        } else if (dy > slop && dy > abs(dx)) {
+                            mode = 2
+                        }
+                    }
+                    when (mode) {
+                        1 -> {
+                            p.coverFrame.translationX = dx
+                            p.coverFrame.alpha = 1f - (abs(dx) / p.coverFrame.width.coerceAtLeast(1)).coerceAtMost(0.6f)
+                        }
+                        2 -> p.playerRoot.translationY = dy.coerceAtLeast(0f)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val vt = tracker
+                    vt?.addMovement(e)
+                    vt?.computeCurrentVelocity(1000)
+                    val vx = vt?.xVelocity ?: 0f
+                    val vy = vt?.yVelocity ?: 0f
+                    vt?.recycle()
+                    tracker = null
+                    val cancelled = e.actionMasked == MotionEvent.ACTION_CANCEL
+                    when (mode) {
+                        1 -> {
+                            val far = abs(dx) > p.coverFrame.width / 4f || abs(vx) > 900 * density
+                            if (!cancelled && far && controller != null) {
+                                swipeCover(next = dx < 0)
+                            } else {
+                                p.coverFrame.animate().translationX(0f).alpha(1f).setDuration(160).start()
+                            }
+                        }
+                        2 -> {
+                            val far = dy > p.playerRoot.height / 5f || vy > 1200 * density
+                            if (!cancelled && far) {
+                                closePlayer()
+                            } else {
+                                p.playerRoot.animate().translationY(0f).setDuration(160).start()
+                            }
+                        }
+                    }
+                    mode = 0
+                }
+            }
+            true
+        }
+    }
+
+    /** La copertina esce di lato, cambia brano, quella nuova entra dall'altra parte. */
+    private fun swipeCover(next: Boolean) {
+        val w = p.coverFrame.width.toFloat().coerceAtLeast(1f)
+        val out = if (next) -w else w
+        p.coverFrame.animate().translationX(out).alpha(0f).setDuration(140).withEndAction {
+            if (next) goNext() else goPreviousTrack()
+            p.coverFrame.translationX = -out / 2
+            p.coverFrame.animate().translationX(0f).alpha(1f).setDuration(200).start()
+        }.start()
+    }
+
     private fun durationMs(): Long =
         controller?.duration?.takeIf { it > 0 } ?: currentTrack?.durationMs ?: 0L
 
@@ -837,6 +979,8 @@ class MainActivity : ComponentActivity() {
                 p.playerRoot.isVisible = false
                 p.playerRoot.translationY = 0f
                 p.playerRoot.alpha = 1f
+                p.coverFrame.translationX = 0f
+                p.coverFrame.alpha = 1f
             }
             .start()
         setBarsColor(ContextCompat.getColor(this, R.color.bg))
@@ -923,6 +1067,7 @@ class MainActivity : ComponentActivity() {
         val r = Ui.dp(this, 24).toFloat()
         sheetBg.cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
         q.queueSheet.background = sheetBg
+        lateinit var touchHelper: ItemTouchHelper
         queueAdapter = QueueAdapter(
             lifecycleScope,
             onPlay = { e ->
@@ -931,13 +1076,70 @@ class MainActivity : ComponentActivity() {
                     it.play()
                 }
             },
-            onRemove = { e -> controller?.removeMediaItem(e.index) },
+            onStartDrag = { holder -> touchHelper.startDrag(holder) },
         )
+        touchHelper = ItemTouchHelper(QueueTouchCallback())
+        touchHelper.attachToRecyclerView(q.queueList)
         q.queueList.layoutManager = LinearLayoutManager(this)
         q.queueList.adapter = queueAdapter
         q.queueList.itemAnimator = null
         q.queueScrim.setOnClickListener { hideQueue() }
         q.queueClose.setOnClickListener { hideQueue() }
+    }
+
+    /** Trascina per riordinare (senza riproduzione casuale), scorri di lato per togliere. */
+    private inner class QueueTouchCallback : ItemTouchHelper.Callback() {
+        private var dragFrom = -1
+        private var dragTo = -1
+
+        override fun isLongPressDragEnabled(): Boolean = false
+
+        override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+            super.onSelectedChanged(viewHolder, actionState)
+            if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) queueDragging = true
+        }
+
+        override fun getMovementFlags(recyclerView: RecyclerView, holder: RecyclerView.ViewHolder): Int {
+            val pos = holder.bindingAdapterPosition
+            val entry = queueAdapter.entries.getOrNull(pos) ?: return 0
+            val isCurrent = entry.index == queueAdapter.currentIndex
+            val drag = if (queueAdapter.dragEnabled) ItemTouchHelper.UP or ItemTouchHelper.DOWN else 0
+            val swipe = if (isCurrent) 0 else ItemTouchHelper.START or ItemTouchHelper.END
+            return makeMovementFlags(drag, swipe)
+        }
+
+        override fun onMove(
+            recyclerView: RecyclerView,
+            from: RecyclerView.ViewHolder,
+            to: RecyclerView.ViewHolder,
+        ): Boolean {
+            val a = from.bindingAdapterPosition
+            val b = to.bindingAdapterPosition
+            if (a == RecyclerView.NO_POSITION || b == RecyclerView.NO_POSITION) return false
+            if (dragFrom < 0) dragFrom = a
+            dragTo = b
+            queueAdapter.moveLocal(a, b)
+            return true
+        }
+
+        override fun onSwiped(holder: RecyclerView.ViewHolder, direction: Int) {
+            val pos = holder.bindingAdapterPosition
+            val entry = queueAdapter.entries.getOrNull(pos) ?: return
+            queueAdapter.removeLocal(pos)
+            controller?.removeMediaItem(entry.index)
+            showToast(getString(R.string.queue_removed))
+        }
+
+        override fun clearView(recyclerView: RecyclerView, holder: RecyclerView.ViewHolder) {
+            super.clearView(recyclerView, holder)
+            val from = dragFrom
+            val to = dragTo
+            dragFrom = -1
+            dragTo = -1
+            queueDragging = false
+            // Senza riproduzione casuale la posizione in lista coincide con quella in coda
+            if (from >= 0 && to >= 0 && from != to) controller?.moveMediaItem(from, to)
+        }
     }
 
     /** Coda nell'ordine di riproduzione (anche con la riproduzione casuale attiva). */
@@ -967,6 +1169,9 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshQueue(scrollToCurrent: Boolean) {
         val (entries, current) = queueEntries()
+        val shuffle = controller?.shuffleModeEnabled == true
+        queueAdapter.dragEnabled = !shuffle
+        q.queueHint.text = getString(if (shuffle) R.string.queue_hint_shuffle else R.string.queue_hint)
         queueAdapter.submit(entries, current)
         q.queueContext.text = listOf(p.playerContext.text.toString(), countText(entries.size))
             .filter { it.isNotBlank() }

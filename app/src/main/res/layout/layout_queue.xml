@@ -70,6 +70,16 @@
                 android:src="@drawable/ic_expand_more" />
         </LinearLayout>
 
+        <TextView
+            android:id="@+id/queueHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
+            android:textColor="#A8F2F1EE"
+            android:textSize="12sp" />
+
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/queueList"
             android:layout_width="match_parent"

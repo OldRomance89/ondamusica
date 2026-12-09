@@ -60,6 +60,30 @@ PY
   [ -n "$XY" ] && adb shell input tap $XY
 }
 pause() { adb shell input keyevent KEYCODE_MEDIA_PAUSE; sleep 2; }
+# centro dell'n-esimo elemento con quell'id, testo o descrizione: "x y" (vuoto se non c'è)
+pos() {
+  dump
+  python3 - "$1" "${2:-1}" <<'PY'
+import re, sys
+want, nth = sys.argv[1], int(sys.argv[2])
+x = open('/tmp/ui.xml', encoding='utf-8').read()
+k = 0
+for m in re.finditer(r'<node [^>]*>', x):
+    n = m.group(0)
+    if f'text="{want}"' in n or f'content-desc="{want}"' in n or f'id/{want}"' in n:
+        k += 1
+        if k == nth:
+            a, b, c, d = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n).groups())
+            print((a + c) // 2, (b + d) // 2)
+            break
+PY
+}
+titles() { dump; grep -o 'resource-id="it.ondamusica.app:id/title"[^>]*' /tmp/ui.xml >/dev/null; python3 - <<'PY'
+import re
+x = open('/tmp/ui.xml', encoding='utf-8').read()
+print("ORDINE:", [re.search(r' text="([^"]*)"', m.group(0)).group(1) for m in re.finditer(r'<node [^>]*id/title"[^>]*>', x)])
+PY
+}
 
 adb shell am start -W -n $P/.MainActivity
 for i in $(seq 1 20); do
@@ -71,11 +95,27 @@ pause; shot 2-player
 tap "Brano successivo"; sleep 3; nowplaying; pause; shot 3-dopo-successivo
 tap "Brano successivo"; sleep 3; nowplaying; pause
 tap "Brano precedente"; sleep 3; nowplaying; pause; shot 4-dopo-precedente
+# Gesti sulla copertina
+read CX CY <<< "$(pos playerCover)"; echo "COPERTINA $CX $CY"
+adb shell input swipe $((CX+80)) $CY $((CX-120)) $CY 150; sleep 3; nowplaying; echo "(atteso: successivo)"
+adb shell input swipe $((CX-80)) $CY $((CX+120)) $CY 150; sleep 3; nowplaying; echo "(atteso: precedente)"
+pause; shot 4b-dopo-gesti
+
 tap "Coda"; sleep 3; shot 5-coda
-tap "Togli dalla coda"; sleep 2; shot 6-coda-dopo-rimozione
+titles
+# trascina la maniglia della 2a riga sotto la 4a
+read DX DY <<< "$(pos Sposta 2)"; read EX EY <<< "$(pos Sposta 4)"; echo "TRASCINA $DX,$DY -> $EX,$EY"
+adb shell input swipe $DX $DY $DX $((EY+10)) 1500; sleep 3; titles
+# scorri di lato la 3a riga per toglierla
+read RX RY <<< "$(pos title 3)"; echo "TOGLI $RX,$RY"
+adb shell input swipe $((RX+40)) $RY 10 $RY 120; sleep 3; shot 6-coda-dopo-modifiche; titles
 adb shell input keyevent KEYCODE_BACK; sleep 2
 tap "Testo"; sleep 3; shot 7-testo
-tap "Chiudi player"; sleep 2; shot 8-libreria-con-mini
+tap "Copertina"; sleep 2
+# trascina giù per chiudere il player
+read CX CY <<< "$(pos playerCover)"
+adb shell input swipe $CX $((CY-60)) $CX $((CY+260)) 200; sleep 3; shot 8-libreria-con-mini
+echo "PLAYER CHIUSO COL GESTO: $(grep -c 'id/playerTitle' /tmp/ui.xml)  (0 = chiuso)"
 tap "Impostazioni"; sleep 2; shot 9-impostazioni
 tap "Escludi i brani brevi"; sleep 2; shot 10-durata-minima
 adb shell input keyevent KEYCODE_BACK; sleep 1
@@ -85,6 +125,11 @@ adb shell input swipe $((W/2)) $((H*2/3)) $((W/2)) $((H*2/3)) 900; sleep 2; shot
 adb shell input keyevent KEYCODE_BACK; sleep 1
 adb shell input keyevent KEYCODE_HOME; sleep 3; nowplaying
 adb shell am start -W -n $P/.MainActivity; sleep 4; pause; shot 12-riapertura
+# Riprendi da dove eri: chiusura forzata e nuova apertura
+nowplaying
+adb shell am force-stop $P; sleep 3
+adb shell am start -W -n $P/.MainActivity; sleep 10; shot 13-ripresa
+echo "RIPRESA: $(grep -o 'id/miniTitle"[^>]*' /tmp/ui.xml | head -1)"; nowplaying
 
 adb logcat -d -b crash > smoke/crash.txt
 adb logcat -d > smoke/logcat.txt

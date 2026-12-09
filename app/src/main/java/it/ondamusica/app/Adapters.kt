@@ -234,40 +234,59 @@ data class QueueEntry(val index: Int, val track: Track?, val title: String, val 
 class QueueAdapter(
     private val scope: CoroutineScope,
     private val onPlay: (QueueEntry) -> Unit,
-    private val onRemove: (QueueEntry) -> Unit,
+    private val onStartDrag: (RecyclerView.ViewHolder) -> Unit,
 ) : RecyclerView.Adapter<QueueAdapter.VH>() {
 
     class VH(val b: ItemQueueBinding) : RecyclerView.ViewHolder(b.root)
 
-    var entries: List<QueueEntry> = emptyList()
+    private val items = ArrayList<QueueEntry>()
+    val entries: List<QueueEntry> get() = items
+    var currentIndex = -1
         private set
-    private var currentIndex = -1
+
+    /** Con la riproduzione casuale l'ordine mostrato non è quello della coda: niente trascinamento. */
+    var dragEnabled = true
 
     fun submit(list: List<QueueEntry>, current: Int) {
-        entries = list
+        items.clear()
+        items.addAll(list)
         currentIndex = current
         notifyDataSetChanged()
     }
 
-    override fun getItemCount(): Int = entries.size
+    /** Spostamento solo visivo durante il trascinamento. */
+    fun moveLocal(from: Int, to: Int) {
+        if (from !in items.indices || to !in items.indices) return
+        items.add(to, items.removeAt(from))
+        notifyItemMoved(from, to)
+    }
 
+    fun removeLocal(pos: Int) {
+        if (pos !in items.indices) return
+        items.removeAt(pos)
+        notifyItemRemoved(pos)
+    }
+
+    override fun getItemCount(): Int = items.size
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val b = ItemQueueBinding.inflate(LayoutInflater.from(parent.context), parent, false)
         Ui.roundCorners(b.cover, Ui.dp(parent.context, 8).toFloat())
         val holder = VH(b)
         b.root.setOnClickListener {
             val pos = holder.bindingAdapterPosition
-            if (pos != RecyclerView.NO_POSITION) onPlay(entries[pos])
+            if (pos != RecyclerView.NO_POSITION) onPlay(items[pos])
         }
-        b.remove.setOnClickListener {
-            val pos = holder.bindingAdapterPosition
-            if (pos != RecyclerView.NO_POSITION) onRemove(entries[pos])
+        b.drag.setOnTouchListener { _, e ->
+            if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN && dragEnabled) onStartDrag(holder)
+            false
         }
         return holder
     }
 
     override fun onBindViewHolder(holder: VH, position: Int) {
-        val e = entries[position]
+        val e = items[position]
         val b = holder.b
         val ctx = b.root.context
         val current = e.index == currentIndex
@@ -276,7 +295,7 @@ class QueueAdapter(
         b.title.setTextColor(ContextCompat.getColor(ctx, if (current) R.color.accent else R.color.text_primary))
         b.subtitle.text = e.track?.let { ctx.getString(R.string.track_subtitle, e.artist, Ui.time(it.durationMs)) } ?: e.artist
         b.playing.isVisible = current
-        b.remove.isVisible = !current
+        b.drag.isVisible = dragEnabled
         val t = e.track
         if (t != null) {
             CoverLoader.bind(scope, b.cover, b.coverPh, t, Ui.dp(ctx, 46))
