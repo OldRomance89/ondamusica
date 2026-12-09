@@ -4,7 +4,13 @@ set -x
 mkdir -p smoke
 adb shell wm size
 adb install -r -g app.apk
-for f in brano*.mp3; do adb push "$f" /sdcard/Music/; done
+# aspetta che la memoria del telefono virtuale sia pronta, poi copia i brani (con un nuovo tentativo se serve)
+for i in $(seq 1 30); do adb shell ls /sdcard/Music >/dev/null 2>&1 && break; sleep 2; done
+adb shell mkdir -p /sdcard/Music
+for f in brano*.mp3; do
+  adb push "$f" "/sdcard/Music/$f" || { sleep 3; adb push "$f" "/sdcard/Music/$f"; }
+done
+adb shell ls -l /sdcard/Music
 sleep 8
 adb logcat -c
 P=it.ondamusica.app
