@@ -117,7 +117,9 @@ adb shell input swipe $DX $DY $DX $((EY+10)) 1500; sleep 3; titles
 read RX RY <<< "$(pos Sposta 3)"; echo "TOGLI riga a y=$RY"
 adb shell input swipe 200 $RY 5 $RY 120; sleep 3; shot 6-coda-dopo-modifiche
 echo "CODA DOPO: $(grep -o 'text="Libreria · Brani · [0-9]* brani"' /tmp/ui.xml)"
-adb shell input keyevent KEYCODE_BACK; sleep 2
+read HX HY <<< "$(pos "In coda")"; echo "TITOLO CODA $HX,$HY"
+adb shell input swipe $HX $HY $HX $((HY+330)) 350; sleep 3; dump
+echo "CODA CHIUSA COL GESTO: $(grep -c 'id/queueContext' /tmp/ui.xml)  (0 = chiusa)"
 # Riproduzione casuale: anche qui si deve poter riordinare
 tap "Riproduzione casuale"; sleep 2
 tap "Coda"; sleep 3
@@ -136,6 +138,33 @@ tap "Copertina"; sleep 2
 read CX CY <<< "$(pos playerCover)"
 adb shell input swipe $CX $((CY-60)) $CX $((CY+260)) 200; sleep 3; shot 8-libreria-con-mini
 echo "PLAYER CHIUSO COL GESTO: $(grep -c 'id/playerTitle' /tmp/ui.xml)  (0 = chiuso)"
+tap "Casuale"; sleep 4; nowplaying; pause
+tap "Coda"; sleep 3; dump; echo "CASUALE: $(grep -o 'id/queueContext"[^>]*' /tmp/ui.xml | grep -o 'text="[^"]*"')"
+adb shell input keyevent KEYCODE_BACK; sleep 1
+tap "Chiudi player"; sleep 2
+
+# Ricerca: il brano cercato e poi tutta la libreria in ordine casuale
+tap "Cerca brani, album, artisti"; sleep 1
+adb shell input text "prova%s7"; sleep 2; adb shell input keyevent KEYCODE_BACK; sleep 1
+tap "Brano di prova 7"; sleep 4; nowplaying; pause
+tap "Coda"; sleep 3; queue_titles "CODA DA RICERCA:"
+dump; echo "RICERCA: $(grep -o 'id/queueContext"[^>]*' /tmp/ui.xml | grep -o 'text="[^"]*"')"
+adb shell input keyevent KEYCODE_BACK; sleep 1
+
+# Correzione di titolo e artista scritta nel file
+tap "Info brano"; sleep 2
+tap "Correggi titolo"; sleep 2
+read TX TY <<< "$(pos "Titolo")"; [ -z "$TX" ] && read TX TY <<< "$(pos "Brano di prova 7")"
+adb shell input tap $TX $TY; adb shell input keycombination 113 29; adb shell input text "Titolo%sCorretto"
+read AX AY <<< "$(pos "Artista 1")"; [ -n "$AX" ] && { adb shell input tap $AX $AY; adb shell input keycombination 113 29; adb shell input text "Artista%sNuovo"; }
+shot 9a-correzione
+tap "Cerca"; sleep 3; shot 9b-permesso
+tap "Allow" || true; sleep 1; tap "Consenti" || true
+sleep 12; shot 9c-dopo-correzione
+echo "NEL FILE:"; adb shell content query --uri content://media/external/audio/media --projection title:artist | grep -iE "Corretto|Nuovo|prova 7"
+adb shell input keyevent KEYCODE_BACK; sleep 1
+adb shell input keyevent KEYCODE_BACK; sleep 1
+adb shell input keyevent KEYCODE_BACK; sleep 1
 tap "Impostazioni"; sleep 2; shot 9-impostazioni
 tap "Escludi i brani brevi"; sleep 2; shot 10-durata-minima
 adb shell input keyevent KEYCODE_BACK; sleep 1

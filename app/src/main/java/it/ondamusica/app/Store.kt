@@ -99,6 +99,33 @@ object Store {
         if (found) lyricsKeys.add(key) else lyricsKeys.remove(key)
     }
 
+    /**
+     * Titolo o artista cambiati nel file: copertina, info e testo passano alla nuova chiave.
+     * La correzione manuale non serve più (ora è nel file) e la ricerca online si rifà.
+     */
+    fun migrate(context: Context, oldKey: String, newKey: String) {
+        val info = readInfo(context, oldKey)
+        if (oldKey != newKey) {
+            fun move(from: File, to: File) {
+                if (!from.exists()) return
+                to.delete()
+                if (!from.renameTo(to)) {
+                    from.copyTo(to, overwrite = true)
+                    from.delete()
+                }
+            }
+            move(coverFile(context, oldKey), coverFile(context, newKey))
+            move(lyricsFile(context, oldKey), lyricsFile(context, newKey))
+            move(lyricsMissFile(context, oldKey), lyricsMissFile(context, newKey))
+            infoFile(context, oldKey).delete()
+            if (lyricsKeys.remove(oldKey) && lyricsFile(context, newKey).exists()) lyricsKeys.add(newKey)
+        }
+        if (info != null) {
+            writeInfo(context, newKey, info.copy(fixTitle = "", fixArtist = "", checkedAt = 0L))
+        }
+        notifyChanged(newKey)
+    }
+
     fun sizeBytes(context: Context): Long =
         listOf("covers", "meta", "lyrics").sumOf { name ->
             dir(context, name).listFiles()?.sumOf { it.length() } ?: 0L

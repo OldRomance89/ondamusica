@@ -13,6 +13,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -68,10 +69,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 import java.text.Collator
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.random.Random
 
 /**
  * Unica schermata dell'app: libreria, player (copertina o testo), info brano e impostazioni.
@@ -144,12 +149,31 @@ class MainActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= 30) onDeleted(t) else deleteNow(t)
         }
 
+    /** Cosa fare dopo la risposta al permesso di scrittura (solo Android 8-9). */
+    private var afterWritePermission: ((Boolean) -> Unit)? = null
+
     private val writePermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            val t = pendingDelete
-            pendingDelete = null
-            if (t == null) return@registerForActivityResult
-            if (granted) deleteNow(t) else showToast(getString(R.string.delete_permission))
+            val action = afterWritePermission
+            afterWritePermission = null
+            action?.invoke(granted)
+        }
+
+    /** Modifica di titolo e artista in attesa del permesso di Android per scrivere nel file. */
+    private class TagEdit(val track: Track, val title: String, val artist: String)
+
+    private var pendingTagEdit: TagEdit? = null
+
+    private val tagWriteLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            val edit = pendingTagEdit ?: return@registerForActivityResult
+            if (result.resultCode == Activity.RESULT_OK) {
+                writeTags(edit)
+            } else {
+                pendingTagEdit = null
+                showToast(getString(R.string.fix_denied))
+                refreshOnline(edit.track)
+            }
         }
 
     // Serve solo a mostrare i comandi nella notifica (Android 13+): la musica suona comunque.
@@ -244,6 +268,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        b.root.keepScreenOn = false
         tickJob?.cancel()
         tickJob = null
         // Impostazione "Continua con il tasto Home" spenta: la musica si mette in pausa
@@ -332,6 +357,7 @@ class MainActivity : ComponentActivity() {
         }
         b.searchClear.setOnClickListener { b.searchInput.setText("") }
         h.listBack.setOnClickListener { closeGroup() }
+        h.shuffleAll.setOnClickListener { shuffleAll() }
         b.settingsButton.setOnClickListener { showSettings() }
 
         miniBg.cornerRadius = Ui.dp(this, 16).toFloat()
@@ -351,9 +377,14 @@ class MainActivity : ComponentActivity() {
 
     private fun loadLibrary(quiet: Boolean = false) {
         if (loading) return
-        loading = true
         if (!quiet && tracks.isEmpty()) showMessage(getString(R.string.loading))
-        lifecycleScope.launch {
+        lifecycleScope.launch { loadLibraryNow() }
+    }
+
+    private suspend fun loadLibraryNow() {
+        if (loading) return
+        loading = true
+        run {
             val list = try {
                 MusicLibrary.load(
                     this@MainActivity,
@@ -493,13 +524,32 @@ class MainActivity : ComponentActivity() {
         val list = rowAdapter.rows.filterIsInstance<Row.Song>().map { it.track }
         val index = list.indexOfFirst { it.id == row.track.id }.coerceAtLeast(0)
         val group = openGroup
+        if (group == null && query.isNotEmpty()) {
+            // Brano cercato: parte quello, poi il resto della libreria in ordine casuale
+            val rest = tracks.filter { it.id != row.track.id }.shuffled()
+            playTracks(listOf(row.track) + rest, 0, getString(R.string.queue_from_search_shuffle))
+            return
+        }
         val label = when {
             group != null -> groupLabel
-            query.isNotEmpty() -> getString(R.string.queue_from_search)
             tab == Tab.FAVORITES -> getString(R.string.queue_from_favorites)
             else -> getString(R.string.queue_from_tracks)
         }
         playTracks(list, index, label)
+    }
+
+    /** Pulsante "Casuale": i brani della lista mostrata, in ordine casuale. */
+    private fun shuffleAll() {
+        val c = controller ?: return
+        val list = rowAdapter.rows.flatMap { r ->
+            when (r) {
+                is Row.Song -> listOf(r.track)
+                is Row.Group -> r.tracks
+            }
+        }.distinctBy { it.id }
+        if (list.isEmpty()) return
+        c.shuffleModeEnabled = true
+        playTracks(list, Random.nextInt(list.size), getString(R.string.queue_from_shuffle, h.listTitle.text))
     }
 
     private fun showGroup(group: Row.Group) {
@@ -732,7 +782,17 @@ class MainActivity : ComponentActivity() {
         if (tab == Tab.FAVORITES && openGroup == null) refreshList() else rowAdapter.refreshKey(t.key)
     }
 
+    /** Schermo sempre acceso solo mentre il testo sincronizzato scorre davanti a te. */
+    private fun updateKeepScreenOn() {
+        val c = controller
+        val on = !isFinishing && lyricsMode && p.playerRoot.isVisible &&
+            !q.queueRoot.isVisible && !info.infoRoot.isVisible && !st.settingsRoot.isVisible &&
+            currentLyrics?.synced == true && c != null && c.isPlaying
+        if (b.root.keepScreenOn != on) b.root.keepScreenOn = on
+    }
+
     private fun updateControls() {
+        updateKeepScreenOn()
         val c = controller
         val playing = c != null && c.playWhenReady &&
             c.playbackState != Player.STATE_ENDED && c.playbackState != Player.STATE_IDLE
@@ -766,6 +826,7 @@ class MainActivity : ComponentActivity() {
 
     /** Avanzamento, tempi e riga del testo. */
     private fun tick() {
+        updateKeepScreenOn()
         val c = controller ?: return
         val t = currentTrack ?: return
         val pos = c.currentPosition.coerceAtLeast(0L)
@@ -970,6 +1031,7 @@ class MainActivity : ComponentActivity() {
         setBarsColor(playerColor)
         tick()
         if (lyricsMode) scrollLyricsTo(lyricsAdapter.current, smooth = false)
+        updateKeepScreenOn()
     }
 
     private fun closePlayer() {
@@ -985,6 +1047,7 @@ class MainActivity : ComponentActivity() {
             }
             .start()
         setBarsColor(ContextCompat.getColor(this, R.color.bg))
+        b.root.keepScreenOn = false
     }
 
     @Suppress("DEPRECATION")
@@ -1006,6 +1069,7 @@ class MainActivity : ComponentActivity() {
             userScrollUntil = 0L
             p.lyricsList.post { scrollLyricsTo(lyricsAdapter.current, smooth = false) }
         }
+        updateKeepScreenOn()
     }
 
     private fun scrollLyricsTo(index: Int, smooth: Boolean) {
@@ -1086,6 +1150,108 @@ class MainActivity : ComponentActivity() {
         q.queueList.itemAnimator = null
         q.queueScrim.setOnClickListener { hideQueue() }
         q.queueClose.setOnClickListener { hideQueue() }
+        setupQueueDragDown()
+    }
+
+    /**
+     * Trascinando verso il basso la maniglia/il titolo (o la lista quando è già in cima)
+     * la coda segue il dito e, oltre un quarto di altezza, si chiude.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupQueueDragDown() {
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        val density = resources.displayMetrics.density
+        var startY = 0f
+        var tracker: VelocityTracker? = null
+
+        fun begin(e: MotionEvent) {
+            startY = e.rawY
+            tracker?.recycle()
+            tracker = VelocityTracker.obtain().also { it.addMovement(e) }
+        }
+
+        fun move(e: MotionEvent) {
+            tracker?.addMovement(e)
+            q.queueSheet.translationY = (e.rawY - startY).coerceAtLeast(0f)
+        }
+
+        fun end(e: MotionEvent) {
+            val vt = tracker
+            vt?.addMovement(e)
+            vt?.computeCurrentVelocity(1000)
+            val vy = vt?.yVelocity ?: 0f
+            vt?.recycle()
+            tracker = null
+            val dragged = q.queueSheet.translationY
+            if (e.actionMasked == MotionEvent.ACTION_UP && (dragged > q.queueSheet.height / 4f || vy > 1100 * density)) {
+                hideQueue()
+            } else {
+                q.queueSheet.animate().translationY(0f).setDuration(160).start()
+            }
+        }
+
+        // Maniglia e titolo
+        var headerDragging = false
+        var headerDownY = 0f
+        q.queueHeader.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    headerDownY = e.rawY
+                    headerDragging = false
+                    begin(e)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!headerDragging && e.rawY - headerDownY > slop) {
+                        headerDragging = true
+                        startY = e.rawY
+                    }
+                    if (headerDragging) move(e) else tracker?.addMovement(e)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (headerDragging) end(e)
+                    headerDragging = false
+                }
+            }
+            true
+        }
+
+        // Lista già in cima: un trascinamento verso il basso sposta la coda invece di scorrere
+        q.queueList.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+            private var downX = 0f
+            private var downY = 0f
+            private var active = false
+
+            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = e.rawX
+                        downY = e.rawY
+                        active = false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dy = e.rawY - downY
+                        val dx = e.rawX - downX
+                        if (!queueDragging && dy > slop && dy > abs(dx) * 1.5f && !rv.canScrollVertically(-1)) {
+                            active = true
+                            begin(e)
+                            return true
+                        }
+                    }
+                }
+                return false
+            }
+
+            override fun onTouchEvent(rv: RecyclerView, e: MotionEvent) {
+                if (!active) return
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> move(e)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        end(e)
+                        active = false
+                    }
+                }
+            }
+        })
     }
 
     /** Trascina per riordinare (senza riproduzione casuale), scorri di lato per togliere. */
@@ -1196,6 +1362,7 @@ class MainActivity : ComponentActivity() {
         if (controller == null || q.queueRoot.isVisible) return
         refreshQueue(scrollToCurrent = true)
         q.queueRoot.isVisible = true
+        updateKeepScreenOn()
         q.queueScrim.alpha = 0f
         q.queueScrim.animate().alpha(1f).setDuration(200).start()
         q.queueSheet.translationY = resources.displayMetrics.heightPixels.toFloat()
@@ -1206,7 +1373,11 @@ class MainActivity : ComponentActivity() {
         if (!q.queueRoot.isVisible) return
         q.queueScrim.animate().alpha(0f).setDuration(180).start()
         q.queueSheet.animate().translationY(resources.displayMetrics.heightPixels.toFloat()).setDuration(200)
-            .withEndAction { q.queueRoot.isVisible = false }
+            .withEndAction {
+                q.queueRoot.isVisible = false
+                q.queueSheet.translationY = 0f
+                updateKeepScreenOn()
+            }
             .start()
     }
 
@@ -1276,6 +1447,7 @@ class MainActivity : ComponentActivity() {
                 }
                 tick()
                 if (lyricsMode) p.lyricsList.post { scrollLyricsTo(lyricsAdapter.current, smooth = false) }
+                updateKeepScreenOn()
             }
             LyricsRepo.Result.NotFound -> {
                 currentLyrics = null
@@ -1291,6 +1463,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showLyricsMessage(text: String, retry: Boolean) {
+        b.root.post { updateKeepScreenOn() }
         p.lyricsList.isVisible = false
         p.lyricsMessage.isVisible = true
         p.lyricsMessageText.text = text
@@ -1362,7 +1535,9 @@ class MainActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            pendingDelete = t
+            afterWritePermission = { granted ->
+                if (granted) deleteNow(t) else showToast(getString(R.string.delete_permission))
+            }
             writePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             return
         }
@@ -1526,16 +1701,119 @@ class MainActivity : ComponentActivity() {
         box.addView(artistField)
         AlertDialog.Builder(this)
             .setTitle(R.string.info_fix_title)
+            .setMessage(if (TagWriter.supported(t)) getString(R.string.info_fix_message) else null)
             .setView(box)
             .setPositiveButton(R.string.info_fix_save) { _, _ ->
-                val newTitle = titleField.text.toString().trim()
+                val newTitle = Safety.cleanText(titleField.text.toString(), 200)
+                val newArtist = Safety.cleanText(artistField.text.toString(), 200)
                 if (newTitle.isEmpty()) return@setPositiveButton
-                Enricher.setFix(this, t, newTitle, artistField.text.toString().trim())
+                // Subito nell'app (copertina e testo si cercano con i nuovi dati)...
+                Enricher.setFix(this, t, newTitle, newArtist)
                 CoverLoader.invalidate(t.key)
-                refreshOnline(t)
+                // ...e poi anche nel file, così resta dopo ogni aggiornamento
+                if (TagWriter.supported(t)) {
+                    askTagWrite(TagEdit(t, newTitle, newArtist))
+                } else {
+                    showToast(getString(R.string.fix_app_only))
+                    refreshOnline(t)
+                }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    /** Chiede ad Android il permesso di modificare il file (Android 11+ con una finestra di sistema). */
+    private fun askTagWrite(edit: TagEdit) {
+        pendingTagEdit = edit
+        when {
+            Build.VERSION.SDK_INT >= 30 -> try {
+                val request = MediaStore.createWriteRequest(contentResolver, listOf(edit.track.uri))
+                tagWriteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+            } catch (e: Exception) {
+                pendingTagEdit = null
+                showToast(getString(R.string.fix_write_failed))
+                refreshOnline(edit.track)
+            }
+            Build.VERSION.SDK_INT <= 28 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+                PackageManager.PERMISSION_GRANTED -> {
+                afterWritePermission = { granted ->
+                    if (granted) {
+                        writeTags(edit)
+                    } else {
+                        pendingTagEdit = null
+                        showToast(getString(R.string.fix_denied))
+                        refreshOnline(edit.track)
+                    }
+                }
+                writePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+            else -> writeTags(edit)
+        }
+    }
+
+    private fun writeTags(edit: TagEdit) {
+        showToast(getString(R.string.fix_writing))
+        lifecycleScope.launch {
+            val error: Exception? = withContext(Dispatchers.IO) {
+                try {
+                    TagWriter.write(this@MainActivity, edit.track, edit.title, edit.artist)
+                    null
+                } catch (e: Exception) {
+                    e
+                }
+            }
+            when {
+                error == null -> {
+                    pendingTagEdit = null
+                    onTagsWritten(edit)
+                }
+                // Android 10: serve una conferma in più, poi si riprova
+                Build.VERSION.SDK_INT == 29 && error is RecoverableSecurityException -> {
+                    tagWriteLauncher.launch(
+                        IntentSenderRequest.Builder(error.userAction.actionIntent.intentSender).build()
+                    )
+                }
+                else -> {
+                    pendingTagEdit = null
+                    showToast(getString(R.string.fix_write_failed))
+                    refreshOnline(edit.track)
+                }
+            }
+        }
+    }
+
+    /** File aggiornato: i dati salvati passano alla nuova chiave e la libreria si ricarica. */
+    private suspend fun onTagsWritten(edit: TagEdit) {
+        val old = edit.track
+        val newKey = Keys.of(edit.artist, edit.title)
+        withContext(Dispatchers.IO) { Store.migrate(this@MainActivity, old.key, newKey) }
+        prefs.renameFavorite(old.key, newKey)
+        CoverLoader.invalidate(old.key)
+        CoverLoader.invalidate(newKey)
+        // Android aggiorna la sua libreria dopo aver riletto il file
+        val path = old.path
+        withTimeoutOrNull(6_000) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                if (path == null) {
+                    cont.resume(Unit)
+                } else {
+                    MediaScannerConnection.scanFile(this@MainActivity, arrayOf(path), null) { _, _ ->
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                }
+            }
+        }
+        reloadJob?.cancel()
+        loadLibraryNow()
+        val updated = MusicLibrary.find(old.id) ?: old
+        if (currentTrack?.id == updated.id) {
+            currentTrack = updated
+            bindNowPlaying(updated)
+        }
+        if (infoTrack?.id == updated.id) infoTrack = updated
+        showToast(getString(R.string.fix_written))
+        refreshOnline(updated)
     }
 
     // ================================================================== impostazioni

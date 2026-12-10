@@ -80,6 +80,14 @@ class Prefs(context: Context) {
         if (set.remove(key)) prefs.edit().putStringSet(KEY_FAVORITES, set).apply()
     }
 
+    fun renameFavorite(oldKey: String, newKey: String) {
+        val set = favorites().toMutableSet()
+        if (set.remove(oldKey)) {
+            set.add(newKey)
+            prefs.edit().putStringSet(KEY_FAVORITES, set).apply()
+        }
+    }
+
     fun removeRecent(id: Long) {
         prefs.edit().putString(KEY_RECENT, recent().filter { it != id }.joinToString(",")).apply()
     }

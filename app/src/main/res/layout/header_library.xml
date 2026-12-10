@@ -69,5 +69,19 @@
             android:layout_marginStart="8dp"
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/shuffleAll"
+            style="@style/ButtonAccent"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginStart="10dp"
+            android:drawableStart="@drawable/ic_shuffle"
+            android:drawablePadding="6dp"
+            android:drawableTint="@color/on_accent"
+            android:paddingStart="12dp"
+            android:paddingEnd="14dp"
+            android:text="@string/shuffle_all"
+            android:textSize="13sp" />
     </LinearLayout>
 </LinearLayout>

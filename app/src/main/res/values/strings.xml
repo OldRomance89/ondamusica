@@ -68,6 +68,9 @@
     <string name="queue_from_tracks">Libreria · Brani</string>
     <string name="queue_from_favorites">Preferiti</string>
     <string name="queue_from_search">Ricerca</string>
+    <string name="queue_from_search_shuffle">Ricerca · poi casuale</string>
+    <string name="queue_from_shuffle">Casuale · %1$s</string>
+    <string name="shuffle_all">Casuale</string>
     <string name="queue_from_album">Album · %1$s</string>
     <string name="queue_from_artist">Artista · %1$s</string>
 
@@ -85,7 +88,13 @@
     <string name="info_src_lyrics">Testo</string>
     <string name="info_refresh">Cerca di nuovo online</string>
     <string name="info_fix">Correggi titolo</string>
-    <string name="info_fix_title">Titolo e artista per la ricerca</string>
+    <string name="info_fix_title">Titolo e artista</string>
+    <string name="info_fix_message">Vengono salvati anche nel file del brano (Android ti chiederà il permesso).</string>
+    <string name="fix_writing">Salvo titolo e artista nel file…</string>
+    <string name="fix_written">Titolo e artista salvati anche nel file</string>
+    <string name="fix_app_only">Questo formato non si può modificare: correzione salvata solo nell\'app</string>
+    <string name="fix_write_failed">Non sono riuscito a scrivere nel file: correzione salvata solo nell\'app</string>
+    <string name="fix_denied">Permesso negato: correzione salvata solo nell\'app</string>
     <string name="info_fix_hint_title">Titolo</string>
     <string name="info_fix_hint_artist">Artista</string>
     <string name="info_fix_save">Cerca</string>
