@@ -155,6 +155,9 @@ adb shell input keyevent KEYCODE_BACK; sleep 1
 adb shell input keyevent KEYCODE_BACK; sleep 1   # chiude il player se aperto
 read MX MY <<< "$(pos miniTitle)"; echo "MINI $MX,$MY"; adb shell input tap $MX $MY; sleep 3
 tap "Info brano"; sleep 3
+# su uno schermo piccolo i pulsanti sono in fondo: scorre la pagina
+adb shell input swipe 160 520 160 120 300; sleep 1; adb shell input swipe 160 520 160 120 300; sleep 1
+shot 9-info
 tap "Correggi titolo"; sleep 2
 read TX TY <<< "$(pos android.widget.EditText 1)"; read AX AY <<< "$(pos android.widget.EditText 2)"
 echo "CAMPI $TX,$TY  $AX,$AY"
