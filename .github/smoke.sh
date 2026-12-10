@@ -70,7 +70,7 @@ x = open('/tmp/ui.xml', encoding='utf-8').read()
 k = 0
 for m in re.finditer(r'<node [^>]*>', x):
     n = m.group(0)
-    if f'text="{want}"' in n or f'content-desc="{want}"' in n or f'id/{want}"' in n:
+    if f'text="{want}"' in n or f'content-desc="{want}"' in n or f'id/{want}"' in n or f'class="{want}"' in n:
         k += 1
         if k == nth:
             a, b, c, d = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n).groups())
@@ -152,17 +152,19 @@ dump; echo "RICERCA: $(grep -o 'id/queueContext"[^>]*' /tmp/ui.xml | grep -o 'te
 adb shell input keyevent KEYCODE_BACK; sleep 1
 
 # Correzione di titolo e artista scritta nel file
-tap "Info brano"; sleep 2
+adb shell input keyevent KEYCODE_BACK; sleep 1   # chiude il player se aperto
+read MX MY <<< "$(pos miniTitle)"; echo "MINI $MX,$MY"; adb shell input tap $MX $MY; sleep 3
+tap "Info brano"; sleep 3
 tap "Correggi titolo"; sleep 2
-read TX TY <<< "$(pos "Titolo")"; [ -z "$TX" ] && read TX TY <<< "$(pos "Brano di prova 7")"
-adb shell input tap $TX $TY; adb shell input keycombination 113 29; adb shell input text "Titolo%sCorretto"
-read AX AY <<< "$(pos "Artista 1")"; [ -n "$AX" ] && { adb shell input tap $AX $AY; adb shell input keycombination 113 29; adb shell input text "Artista%sNuovo"; }
-shot 9a-correzione
-tap "Cerca"; sleep 3; shot 9b-permesso
-tap "Allow" || true; sleep 1; tap "Consenti" || true
-sleep 12; shot 9c-dopo-correzione
+read TX TY <<< "$(pos android.widget.EditText 1)"; read AX AY <<< "$(pos android.widget.EditText 2)"
+echo "CAMPI $TX,$TY  $AX,$AY"
+adb shell input tap $TX $TY; sleep 1; adb shell input keycombination 113 29; adb shell input text "Titolo%sCorretto"
+adb shell input tap $AX $AY; sleep 1; adb shell input keycombination 113 29; adb shell input text "Artista%sNuovo"
+sleep 1; shot 9a-correzione
+read BX BY <<< "$(pos button1)"; echo "PULSANTE $BX,$BY"; adb shell input tap $BX $BY; sleep 4; shot 9b-permesso
+read BX BY <<< "$(pos button1)"; echo "PERMESSO $BX,$BY"; [ -n "$BX" ] && adb shell input tap $BX $BY
+sleep 15; shot 9c-dopo-correzione
 echo "NEL FILE:"; adb shell content query --uri content://media/external/audio/media --projection title:artist | grep -iE "Corretto|Nuovo|prova 7"
-adb shell input keyevent KEYCODE_BACK; sleep 1
 adb shell input keyevent KEYCODE_BACK; sleep 1
 adb shell input keyevent KEYCODE_BACK; sleep 1
 tap "Impostazioni"; sleep 2; shot 9-impostazioni
