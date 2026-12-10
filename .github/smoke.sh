@@ -92,6 +92,8 @@ print("ORDINE:", [re.search(r' text="([^"]*)"', m.group(0)).group(1) for m in re
 PY
 }
 
+# niente tastiera a schermo: coprirebbe i pulsanti delle finestre
+for ime in $(adb shell ime list -s); do adb shell ime disable "$ime"; done
 adb shell am start -W -n $P/.MainActivity
 for i in $(seq 1 20); do
   dump; grep -q 'text="Brano di prova 1"' /tmp/ui.xml && break; sleep 3
@@ -159,9 +161,10 @@ tap "Info brano"; sleep 3
 adb shell input swipe 160 520 160 120 300; sleep 1; adb shell input swipe 160 520 160 120 300; sleep 1
 shot 9-info
 tap "Correggi titolo"; sleep 2
-read TX TY <<< "$(pos android.widget.EditText 1)"; read AX AY <<< "$(pos android.widget.EditText 2)"
-echo "CAMPI $TX,$TY  $AX,$AY"
-adb shell input tap $TX $TY; sleep 1; adb shell input keycombination 113 29; adb shell input text "Titolo%sCorretto"
+shot 9a0-finestra
+read TX TY <<< "$(pos android.widget.EditText 1)"; echo "CAMPO TITOLO $TX,$TY"
+adb shell input tap $TX $TY; sleep 1; adb shell input keycombination 113 29; adb shell input text "Titolo%sCorretto"; sleep 1
+read AX AY <<< "$(pos android.widget.EditText 2)"; echo "CAMPO ARTISTA $AX,$AY"
 adb shell input tap $AX $AY; sleep 1; adb shell input keycombination 113 29; adb shell input text "Artista%sNuovo"
 sleep 1; shot 9a-correzione
 read BX BY <<< "$(pos button1)"; echo "PULSANTE $BX,$BY"; adb shell input tap $BX $BY; sleep 4; shot 9b-permesso
