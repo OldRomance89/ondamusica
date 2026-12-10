@@ -84,7 +84,7 @@ dependencies {
     // Media3 (ExoPlayer): riproduzione dei file del telefono, notifica e schermata di blocco
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
-    implementation("com.google.guava:guava:33.3.1-android")
+    implementation("com.google.guava:guava:33.8.0-android")
 
     // Lettura e scrittura dei tag (titolo, artista) dentro i file audio: MP3, FLAC, M4A, OGG...
     implementation("net.jthink:jaudiotagger:3.0.1")
