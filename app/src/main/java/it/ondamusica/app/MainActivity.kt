@@ -1612,13 +1612,13 @@ class MainActivity : ComponentActivity() {
             else -> getString(R.string.src_none)
         }
         info.infoSrcInfo.text = ti.infoSource.ifEmpty {
-            if (t.rawAlbum.isNotEmpty()) getString(R.string.src_tags) else getString(R.string.src_none)
+            if (t.rawAlbum.isNotEmpty()) getString(R.string.src_tags) else getString(R.string.src_none_m)
         }
         val ly = currentLyrics
         info.infoSrcLyrics.text = when {
             t.id == currentTrack?.id && ly != null -> ly.source
             Store.hasLyrics(this, t.key) -> getString(R.string.src_saved)
-            else -> getString(R.string.src_none)
+            else -> getString(R.string.src_none_m)
         }
         CoverLoader.bind(lifecycleScope, info.infoCover, info.infoCoverPh, t, Ui.dp(this, 128))
 

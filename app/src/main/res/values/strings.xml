@@ -57,7 +57,7 @@
     <string name="lyrics_hint">Tocca una riga per saltare in quel punto</string>
     <string name="lyrics_searching">Cerco il testo…</string>
     <string name="lyrics_none">Testo non trovato</string>
-    <string name="lyrics_offline">Testo non ancora scaricato. Scaricamento automatico spento o rete non consentita.</string>
+    <string name="lyrics_offline">Testo non ancora scaricato: lo scaricamento automatico è spento oppure sei su rete mobile con «Solo con Wi-Fi» attivo.</string>
     <string name="lyrics_instrumental">Brano strumentale</string>
     <string name="lyrics_retry">Cerca di nuovo</string>
     <string name="lyrics_tap">Tocca per vedere il testo</string>
@@ -102,9 +102,10 @@
     <string name="none">—</string>
     <string name="src_file">Dal file</string>
     <string name="src_none">Non trovata</string>
+    <string name="src_none_m">Non trovato</string>
     <string name="refreshing">Cerco copertina, info e testo…</string>
     <string name="refresh_done">Aggiornato</string>
-    <string name="refresh_offline">Nessuna rete consentita: controlla le impostazioni</string>
+    <string name="refresh_offline">Nessuna connessione a Internet</string>
 
     <string name="set_playback">RIPRODUZIONE</string>
     <string name="set_stop_on_close">Ferma la musica quando chiudo l\'app</string>
@@ -125,7 +126,7 @@
     <string name="set_auto">Scarica in automatico</string>
     <string name="set_auto_sub">Una volta sola per brano, poi resta salvato</string>
     <string name="set_wifi">Solo con Wi-Fi</string>
-    <string name="set_wifi_sub">Risparmia i dati mobili</string>
+    <string name="set_wifi_sub">Scaricamenti automatici solo in Wi-Fi. Le ricerche che chiedi tu funzionano sempre</string>
     <string name="set_lyrics">Scarica i testi</string>
     <string name="set_lyrics_sub">Testi sincronizzati riga per riga, quando esistono</string>
     <string name="set_cache">Dati salvati: %1$s</string>

@@ -3,6 +3,7 @@ package it.ondamusica.app
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 
 /** Impostazioni e piccoli dati dell'app, salvati solo sul telefono. */
 class Prefs(context: Context) {
@@ -56,8 +57,16 @@ class Prefs(context: Context) {
     /** Rete consentita per gli scaricamenti automatici in questo momento. */
     fun downloadsAllowed(): Boolean = autoDownload && (!wifiOnly || !isMetered())
 
-    /** Rete consentita per una ricerca chiesta a mano (ignora "Scarica in automatico"). */
-    fun manualAllowed(): Boolean = !wifiOnly || !isMetered()
+    /**
+     * Ricerca chiesta a mano (Cerca di nuovo online, Correggi titolo, Cerca di nuovo il testo):
+     * basta una connessione qualsiasi. "Solo con Wi-Fi" vale solo per gli scaricamenti automatici.
+     */
+    fun manualAllowed(): Boolean {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return false
+        val network = cm.activeNetwork ?: return false
+        return cm.getNetworkCapabilities(network)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }
 
     private fun isMetered(): Boolean =
         appContext.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true
