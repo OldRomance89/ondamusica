@@ -623,21 +623,7 @@ class MainActivity : ComponentActivity() {
 
     // ================================================================== riproduzione
 
-    private fun mediaItem(t: Track): MediaItem {
-        val cover = Store.coverFile(this, t.key)
-        val metadata = MediaMetadata.Builder()
-            .setTitle(t.title)
-            .setArtist(t.artist)
-            .setAlbumTitle(t.album)
-            .apply { if (cover.exists()) setArtworkUri(Uri.fromFile(cover)) }
-            .build()
-        return MediaItem.Builder()
-            .setMediaId(t.id.toString())
-            .setUri(t.uri)
-            .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(t.uri).build())
-            .setMediaMetadata(metadata)
-            .build()
-    }
+    private fun mediaItem(t: Track): MediaItem = t.toMediaItem(this)
 
     private fun playTracks(list: List<Track>, index: Int, label: String) {
         val c = controller ?: return
@@ -1270,7 +1256,8 @@ class MainActivity : ComponentActivity() {
             val pos = holder.bindingAdapterPosition
             val entry = queueAdapter.entries.getOrNull(pos) ?: return 0
             val isCurrent = entry.index == queueAdapter.currentIndex
-            val drag = ItemTouchHelper.UP or ItemTouchHelper.DOWN
+            // Il brano in ascolto resta fermo in cima
+            val drag = if (isCurrent) 0 else ItemTouchHelper.UP or ItemTouchHelper.DOWN
             val swipe = if (isCurrent) 0 else ItemTouchHelper.START or ItemTouchHelper.END
             return makeMovementFlags(drag, swipe)
         }
@@ -1283,6 +1270,7 @@ class MainActivity : ComponentActivity() {
             val a = from.bindingAdapterPosition
             val b = to.bindingAdapterPosition
             if (a == RecyclerView.NO_POSITION || b == RecyclerView.NO_POSITION) return false
+            if (a == 0 || b == 0) return false // niente sopra il brano in ascolto
             if (dragFrom < 0) dragFrom = a
             dragTo = b
             queueAdapter.moveLocal(a, b)
@@ -1308,19 +1296,24 @@ class MainActivity : ComponentActivity() {
             val c = controller ?: return
             if (c.shuffleModeEnabled) {
                 // Casuale attiva: la lista mostrata È l'ordine casuale, quindi si salva quello
-                val order = queueAdapter.entries.map { it.index }.toIntArray()
+                val order = (queuePrefix + queueAdapter.entries.map { it.index }).toIntArray()
                 c.sendCustomCommand(
                     SessionCommand(PlaybackService.CMD_SHUFFLE_ORDER, Bundle.EMPTY),
                     Bundle().apply { putIntArray(PlaybackService.KEY_ORDER, order) },
                 )
             } else {
-                // Senza casuale la posizione in lista coincide con quella in coda
-                c.moveMediaItem(from, to)
+                // Senza casuale la riga N della lista è il brano in ascolto + N
+                val base = queueAdapter.currentIndex
+                c.moveMediaItem(base + from, base + to)
             }
         }
     }
 
     /** Coda nell'ordine di riproduzione (anche con la riproduzione casuale attiva). */
+    /** Brani già suonati prima di quello in ascolto (non mostrati, servono per riordinare). */
+    private var queuePrefix: List<Int> = emptyList()
+
+    /** Coda da mostrare: il brano in ascolto e i successivi, nell'ordine in cui verranno suonati. */
     private fun queueEntries(): Pair<List<QueueEntry>, Int> {
         val c = controller ?: return emptyList<QueueEntry>() to -1
         val timeline = c.currentTimeline
@@ -1332,7 +1325,10 @@ class MainActivity : ComponentActivity() {
             order += i
             i = timeline.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, shuffle)
         }
-        val entries = order.filter { it < c.mediaItemCount }.map { idx ->
+        val current = c.currentMediaItemIndex
+        val currentPos = order.indexOf(current).coerceAtLeast(0)
+        queuePrefix = order.take(currentPos)
+        val entries = order.drop(currentPos).filter { it < c.mediaItemCount }.map { idx ->
             val item = c.getMediaItemAt(idx)
             val t = item.mediaId.toLongOrNull()?.let { MusicLibrary.find(it) }
             QueueEntry(
@@ -1342,21 +1338,25 @@ class MainActivity : ComponentActivity() {
                 artist = t?.artist ?: item.mediaMetadata.artist?.toString().orEmpty(),
             )
         }
-        return entries to c.currentMediaItemIndex
+        return entries to current
     }
 
     private fun refreshQueue(scrollToCurrent: Boolean) {
         val (entries, current) = queueEntries()
-        q.queueHint.text = getString(R.string.queue_hint)
+        val upcoming = (entries.size - 1).coerceAtLeast(0)
+        q.queueHint.text = getString(if (upcoming > 0) R.string.queue_hint else R.string.queue_upcoming_none)
         queueAdapter.submit(entries, current)
-        q.queueContext.text = listOf(p.playerContext.text.toString(), countText(entries.size))
+        val count = when (upcoming) {
+            0 -> ""
+            1 -> getString(R.string.queue_upcoming_one)
+            else -> getString(R.string.queue_upcoming_n, upcoming)
+        }
+        q.queueContext.text = listOf(p.playerContext.text.toString(), count)
             .filter { it.isNotBlank() }
             .joinToString(" · ")
-        if (scrollToCurrent) {
-            val pos = entries.indexOfFirst { it.index == current }.coerceAtLeast(0)
-            (q.queueList.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(pos, 0)
-        }
+        if (scrollToCurrent) q.queueList.scrollToPosition(0)
     }
+
 
     private fun showQueue() {
         if (controller == null || q.queueRoot.isVisible) return
@@ -1500,9 +1500,18 @@ class MainActivity : ComponentActivity() {
         val c = controller ?: return
         if (c.mediaItemCount == 0) {
             playTracks(listOf(t), 0, getString(R.string.queue_from_tracks))
-        } else {
-            c.addMediaItem(c.currentMediaItemIndex + 1, mediaItem(t))
+            return
         }
+        if (c.currentMediaItem?.mediaId == t.id.toString()) {
+            showToast(getString(R.string.play_next_current))
+            return
+        }
+        // Lo fa il servizio, che conosce l'ordine casuale vero della coda
+        c.sendCustomCommand(
+            SessionCommand(PlaybackService.CMD_PLAY_NEXT, Bundle.EMPTY),
+            Bundle().apply { putLong(PlaybackService.KEY_ID, t.id) },
+        )
+        showToast(getString(R.string.play_next_done, t.title))
     }
 
     /**

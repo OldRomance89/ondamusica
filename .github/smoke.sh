@@ -118,7 +118,7 @@ adb shell input swipe $DX $DY $DX $((EY+10)) 1500; sleep 3; titles
 # scorri di lato la 3a riga per toglierla
 read RX RY <<< "$(pos Sposta 3)"; echo "TOGLI riga a y=$RY"
 adb shell input swipe 200 $RY 5 $RY 120; sleep 3; shot 6-coda-dopo-modifiche
-echo "CODA DOPO: $(grep -o 'text="Libreria · Brani · [0-9]* brani"' /tmp/ui.xml)"
+echo "CODA DOPO: $(grep -o 'text="Libreria · Brani · [0-9]* successiv[io]"' /tmp/ui.xml)"
 read HX HY <<< "$(pos "In coda")"; echo "TITOLO CODA $HX,$HY"
 adb shell input swipe $HX $HY $HX $((HY+330)) 350; sleep 3; dump
 echo "CODA CHIUSA COL GESTO: $(grep -c 'id/queueContext' /tmp/ui.xml)  (0 = chiusa)"
@@ -141,8 +141,24 @@ read CX CY <<< "$(pos playerCover)"
 adb shell input swipe $CX $((CY-60)) $CX $((CY+260)) 200; sleep 3; shot 8-libreria-con-mini
 echo "PLAYER CHIUSO COL GESTO: $(grep -c 'id/playerTitle' /tmp/ui.xml)  (0 = chiuso)"
 tap "Casuale"; sleep 4; nowplaying; pause
-tap "Coda"; sleep 3; dump; echo "CASUALE: $(grep -o 'id/queueContext"[^>]*' /tmp/ui.xml | grep -o 'text="[^"]*"')"
+tap "Coda"; sleep 3; queue_titles "CODA CASUALE (prima = in ascolto):"
 adb shell input keyevent KEYCODE_BACK; sleep 1
+tap "Chiudi player"; sleep 2
+
+# "Riproduci dopo questo" con la riproduzione casuale attiva
+playnext() {
+  read LX LY <<< "$(pos "$1")"; echo "TENGO PREMUTO '$1' $LX,$LY"
+  adb shell input swipe $LX $LY $LX $LY 900; sleep 2
+  tap "Riproduci dopo questo"; sleep 2
+  read MX MY <<< "$(pos miniTitle)"; adb shell input tap $MX $MY; sleep 3
+  tap "Coda"; sleep 3; queue_titles "$2"
+  adb shell input keyevent KEYCODE_BACK; sleep 1
+  tap "Brano successivo"; sleep 3; nowplaying; echo "(atteso: $1)"; pause
+}
+playnext "Brano di prova 3" "DOPO RIPRODUCI-DOPO (casuale), 2o atteso Brano di prova 3:"
+tap "Riproduzione casuale"; sleep 2   # spegne la casuale
+tap "Chiudi player"; sleep 2
+playnext "Brano di prova 4" "DOPO RIPRODUCI-DOPO (normale), 2o atteso Brano di prova 4:"
 tap "Chiudi player"; sleep 2
 
 # Ricerca: il brano cercato e poi tutta la libreria in ordine casuale

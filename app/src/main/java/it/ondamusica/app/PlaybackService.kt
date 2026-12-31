@@ -171,6 +171,7 @@ class PlaybackService : MediaSessionService() {
             // Solo l'app stessa può riordinare la coda casuale
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                 .add(SessionCommand(CMD_SHUFFLE_ORDER, Bundle.EMPTY))
+                .add(SessionCommand(CMD_PLAY_NEXT, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(commands)
@@ -185,7 +186,20 @@ class PlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction != CMD_SHUFFLE_ORDER || controller.packageName != packageName) {
+            if (controller.packageName != packageName) {
+                return super.onCustomCommand(session, controller, customCommand, args)
+            }
+            if (customCommand.customAction == CMD_PLAY_NEXT) {
+                val player = exoPlayer
+                val track = MusicLibrary.find(args.getLong(KEY_ID, -1L))
+                if (player == null || track == null) {
+                    @Suppress("DEPRECATION")
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+                }
+                playNext(player, track)
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            if (customCommand.customAction != CMD_SHUFFLE_ORDER) {
                 return super.onCustomCommand(session, controller, customCommand, args)
             }
             val player = exoPlayer
@@ -219,7 +233,66 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** Indici della coda nell'ordine in cui verranno suonati (anche con la riproduzione casuale). */
+    private fun playOrder(player: Player): MutableList<Int> {
+        val timeline = player.currentTimeline
+        val order = ArrayList<Int>(timeline.windowCount)
+        if (timeline.isEmpty) return order
+        val shuffle = player.shuffleModeEnabled
+        var i = timeline.getFirstWindowIndex(shuffle)
+        while (i != C.INDEX_UNSET && order.size < timeline.windowCount) {
+            order += i
+            i = timeline.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, shuffle)
+        }
+        return order
+    }
+
+    /**
+     * "Riproduci dopo questo": il brano diventa il prossimo, subito dopo quello in ascolto,
+     * anche con la riproduzione casuale. Se è già tra i successivi viene spostato, non duplicato.
+     */
+    @OptIn(UnstableApi::class)
+    private fun playNext(player: ExoPlayer, track: Track) {
+        val item = track.toMediaItem(this)
+        if (player.mediaItemCount == 0) {
+            player.setMediaItem(item)
+            player.prepare()
+            player.play()
+            return
+        }
+        val current = player.currentMediaItemIndex
+        if (player.getMediaItemAt(current).mediaId == item.mediaId) return // è già quello in ascolto
+        val order = playOrder(player)
+        val currentPos = order.indexOf(current).coerceAtLeast(0)
+        val existingPos = (currentPos + 1 until order.size)
+            .firstOrNull { player.getMediaItemAt(order[it]).mediaId == item.mediaId }
+
+        if (!player.shuffleModeEnabled) {
+            if (existingPos != null) {
+                val from = order[existingPos]
+                player.moveMediaItem(from, current + 1)
+            } else {
+                player.addMediaItem(current + 1, item)
+            }
+            return
+        }
+        // Casuale: si aggiunge in fondo e poi si riscrive l'ordine casuale mettendolo subito dopo
+        val newIndex: Int
+        if (existingPos != null) {
+            newIndex = order.removeAt(existingPos)
+        } else {
+            player.addMediaItem(player.mediaItemCount, item)
+            newIndex = player.mediaItemCount - 1
+        }
+        order.add(order.indexOf(current) + 1, newIndex)
+        if (order.size == player.mediaItemCount) {
+            player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order.toIntArray(), System.nanoTime()))
+        }
+    }
+
     companion object {
+        const val CMD_PLAY_NEXT = "it.ondamusica.app.PLAY_NEXT"
+        const val KEY_ID = "id"
         const val CMD_SHUFFLE_ORDER = "it.ondamusica.app.SHUFFLE_ORDER"
         const val KEY_ORDER = "order"
 

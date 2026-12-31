@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
@@ -160,4 +162,21 @@ object MusicLibrary {
         val s = Safety.cleanText(raw, 200)
         return if (s.equals("<unknown>", ignoreCase = true)) "" else s
     }
+}
+
+/** Il brano come elemento della coda del player (titolo, artista, copertina salvata se c'è). */
+fun Track.toMediaItem(context: Context): MediaItem {
+    val cover = Store.coverFile(context, key)
+    val metadata = MediaMetadata.Builder()
+        .setTitle(title)
+        .setArtist(artist)
+        .setAlbumTitle(album)
+        .apply { if (cover.exists()) setArtworkUri(Uri.fromFile(cover)) }
+        .build()
+    return MediaItem.Builder()
+        .setMediaId(id.toString())
+        .setUri(uri)
+        .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
+        .setMediaMetadata(metadata)
+        .build()
 }

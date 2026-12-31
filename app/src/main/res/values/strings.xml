@@ -50,6 +50,11 @@
     <string name="queue_now">In riproduzione</string>
     <string name="queue_remove">Togli dalla coda</string>
     <string name="queue_drag">Sposta</string>
+    <string name="queue_upcoming_n">%1$d successivi</string>
+    <string name="queue_upcoming_one">1 successivo</string>
+    <string name="queue_upcoming_none">Dopo questo brano non c\'è altro in coda</string>
+    <string name="play_next_done">Sarà il prossimo: %1$s</string>
+    <string name="play_next_current">È già il brano in ascolto</string>
     <string name="queue_hint">Trascina ≡ per cambiare l\'ordine · scorri di lato per togliere un brano</string>
     <string name="queue_removed">Tolto dalla coda</string>
     <string name="synced">SINCRONIZZATO</string>
