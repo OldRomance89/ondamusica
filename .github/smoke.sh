@@ -158,7 +158,9 @@ playnext() {
   adb shell input keyevent KEYCODE_BACK; sleep 1
   tap "Brano successivo"; sleep 3; nowplaying; echo "(atteso: $1)"; pause
 }
-playnext "Brano di prova 3" "DOPO RIPRODUCI-DOPO (casuale), 2o atteso Brano di prova 3:"
+CUR=$(adb shell dumpsys media_session | grep -m1 -o 'description=[^,]*' | sed 's/description=//')
+T1="Brano di prova 5"; [ "$CUR" = "$T1" ] && T1="Brano di prova 6"
+playnext "$T1" "DOPO RIPRODUCI-DOPO (casuale), 2o atteso $T1:"
 tap "Riproduzione casuale"; sleep 2   # spegne la casuale
 tap "Chiudi player"; sleep 2
 playnext "Brano di prova 4" "DOPO RIPRODUCI-DOPO (normale), 2o atteso Brano di prova 4:"
