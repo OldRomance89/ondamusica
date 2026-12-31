@@ -147,9 +147,12 @@ tap "Chiudi player"; sleep 2
 
 # "Riproduci dopo questo" con la riproduzione casuale attiva
 playnext() {
-  read LX LY <<< "$(pos "$1")"; echo "TENGO PREMUTO '$1' $LX,$LY"
+  tap "Cerca brani, album, artisti"; sleep 1
+  adb shell input text "${1// /%s}"; sleep 2
+  read LX LY <<< "$(pos title 1)"; echo "TENGO PREMUTO '$1' $LX,$LY"
   adb shell input swipe $LX $LY $LX $LY 900; sleep 2
   tap "Riproduci dopo questo"; sleep 2
+  tap "Annulla"; sleep 1
   read MX MY <<< "$(pos miniTitle)"; adb shell input tap $MX $MY; sleep 3
   tap "Coda"; sleep 3; queue_titles "$2"
   adb shell input keyevent KEYCODE_BACK; sleep 1
